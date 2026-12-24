@@ -91,10 +91,12 @@ priv fn Shelf.term(mut s: Shelf, w: str) -> u32 {
     t
 }
 
-/// Adds a note, or puts it in place of the one with the same id.
-pub fn Shelf.put(mut s: Shelf, id: u32, title: str, source: [u8]) {
+/// Adds a note, or puts it in place of the one with the same id. `file` is what its file is called, which
+/// is its title when the text has none.
+pub fn Shelf.put(mut s: Shelf, id: u32, file: str, source: [u8]) {
     s.drop(id)
     let n = Note.read(source, Names.none(), id)
+    let title = if n.title.len() > 0 { n.title.clone() } else { file.clone() }
     let counts: Map<u32, u32> = Map.new()
     let length: f32 = 0.0
     let text = n.plain()

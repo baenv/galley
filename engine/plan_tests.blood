@@ -30,3 +30,7 @@ test "a plan of the wrong length still loses nothing" {
         assert only_adds(MESSY, out)
     }
 }
+
+test "a list goes on counting" {
+    assert shape("then roots\nthen vectors", "number 2\nnumber") == "2. then roots\n3. then vectors"
+}

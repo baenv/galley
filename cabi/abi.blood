@@ -40,6 +40,16 @@ pub fn c_latex(h: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut 
 @export("galley_desk_facts")
 pub fn c_facts(h: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => let f = d.facts(); d.tell(f); d.out.len() } }
 
+/// What each line that is not empty is, and how sure that is in hundredths: "heading 97" to a line.
+@export("galley_desk_guess")
+pub fn c_guess(h: u64, source: [u8]) -> u64 {
+    std.hot.with_box_mut<galley.Desk, u64>(h) { mut d =>
+        d.out.clear()
+        for g in galley.guess(words(source)) { d.out.push_str("${g.kind} ${(g.sure * 100.0).to_u64()}\n") }
+        d.out.len()
+    }
+}
+
 /// Shapes a text by a plan. Answers 0, and leaves nothing, when a word would change.
 @export("galley_desk_shape")
 pub fn c_shape(h: u64, source: [u8], plan: [u8]) -> u64 {

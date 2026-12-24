@@ -1,0 +1,212 @@
+/// What the lines of rough notes are: a title, headings, items, steps, paragraphs, code. Each line is scored
+/// by itself and against the line above it, and the most likely reading of all lines together is taken
+/// (a linear chain, read forward and backward), so "uses" is a heading because three short lines follow it.
+namespace galley
+
+const L_KINDS: u64 = 9
+const L_NAMES: [str; 9] = ["title", "heading", "subheading", "paragraph", "more", "bullet", "number", "quote", "code"]
+const L_TITLE: u64 = 0
+const L_HEADING: u64 = 1
+const L_SUBHEADING: u64 = 2
+const L_PARAGRAPH: u64 = 3
+const L_MORE: u64 = 4
+const L_BULLET: u64 = 5
+const L_NUMBER: u64 = 6
+const L_QUOTE: u64 = 7
+const L_CODE: u64 = 8
+const L_NEVER: f32 = -30.0
+
+/// Words that open a heading like "how to find them", and words that open a step.
+const TOPICS: str = "what how why when where who which before after about to"
+const STEPS: str = "first firstly then next finally second secondly third thirdly lastly afterwards"
+/// Words that make a line a sentence.
+const VERBS: str = "is are was were be been has have had do does did can could will would should must may might gets get gives give keeps keep takes take makes make goes go says said means mean happens happen needs need turns turn uses use shows show holds hold becomes become changes change works work comes come leaves leave we i you they it"
+const SHELL: str = "import from def class return let const var func fn pip npm git sudo cd curl brew cargo swift python docker make echo select"
+
+/// What can be seen of one line.
+priv struct Sight {
+    words: u64, gap: bool, last: bool, top: bool, upper: bool
+    stop: bool, asks: bool, colon: bool, comma: bool, topic: bool, step: bool, verb: bool, code: bool, quoted: bool, indented: bool
+    /// The kind its own mark gives it, or L_KINDS when it has none.
+    given: u64
+}
+
+priv fn looks(s: [u8], at: u64, end: u64, gap: bool, top: bool) -> Sight {
+    let r = trim(s, at, end)
+    let t = s[r.from..r.to]
+    let v = Sight { words: 0, gap, last: false, top, upper: t[0] >= 'A' && t[0] <= 'Z', stop: false, asks: false, colon: false, comma: false, topic: false, step: false, verb: false, code: false, quoted: t[0] == '"' || starts(t, 0, b"\xE2\x80\x9C"), indented: r.from >= at + 2, given: L_KINDS }
+    let c = t[t.len() - 1]
+    v.stop = c == '.' || c == '!'
+    v.asks = c == '?'
+    v.colon = c == ':'
+    let text = (folded(t).to_str() ?? "").trim()
+    let k: u64 = 0
+    for w in text.split(" ") {
+        if w.len() == 0 { continue }
+        let bare = std.bytes.of_str(w)
+        let to = bare.len()
+        while to > 0 && !is_word(bare[to - 1].to_u32()) { to -= 1 }
+        let word = bare[0..to]
+        if k == 0 {
+            v.topic = is_one(word, TOPICS)
+            v.step = is_one(word, STEPS) || word == b"step"
+            v.code = is_one(word, SHELL)
+        }
+        if k > 0 && is_one(word, VERBS) { v.verb = true }
+        if w.ends_with(",") { v.comma = true }
+        k += 1
+    }
+    v.words = k
+    // A word of the shell opens ordinary sentences too, so it needs another sign of code beside it.
+    let signs: u64 = 0
+    let brackets = false
+    for i in 0..t.len() {
+        if t[i] == '(' && i > 0 && (t[i - 1] == '_' || t[i - 1] >= 'a' && t[i - 1] <= 'z') { brackets = true }
+        if t[i] == '.' && i > 0 && i + 1 < t.len() && t[i - 1] >= 'a' && t[i - 1] <= 'z' && t[i + 1] >= 'a' && t[i + 1] <= 'z' { signs += 1 }
+        if t[i] == '_' || t[i] == '{' || t[i] == '}' || t[i] == ';' && i + 1 == t.len() || starts(t, i, b"==") || starts(t, i, b"=>") || starts(t, i, b"--") || starts(t, i, b"&&") { signs += 1 }
+    }
+    let opens = v.code
+    v.code = brackets && signs > 0 || signs > 1 && k <= 8 || opens && !v.stop && !v.verb && (signs > 0 || brackets || k <= 3 && k > 1) || starts(t, 0, b"$ ") || c == ';' && k <= 8 || c == '{'
+    if is_marked(t) {
+        let level: u64 = 0
+        while level < t.len() && t[level] == '#' { level += 1 }
+        v.given = if level == 1 { L_TITLE } else if level == 2 { L_HEADING } else if level > 2 { L_SUBHEADING }
+            else if t[0] == '>' { L_QUOTE } else if t[0] >= '0' && t[0] <= '9' { L_NUMBER } else if (t[0] == '-' || t[0] == '*' || t[0] == '+') && t[1] == ' ' { L_BULLET }
+            else if t[0] == '`' || t[0] == '~' { L_CODE } else { L_PARAGRAPH }
+    }
+    v
+}
+
+/// How well a line fits each kind, by itself.
+priv fn fits(v: Sight, kind: u64) -> f32 {
+    if v.given < L_KINDS { return if kind == v.given { 0.0 } else { L_NEVER } }
+    let n = v.words
+    let full = v.stop || v.asks && n > 6
+    if v.code && kind != L_CODE { return -6.0 }
+    match kind {
+        0 => if v.top && !v.last { (if n <= 8 { 2.8 } else { -4.0 }) - (if full { 4.0 } else { 0.0 }) - (if v.verb && n > 5 { 2.0 } else { 0.0 }) } else { L_NEVER },
+        1 => {
+            let e: f32 = if n <= 3 { 1.3 } else if n <= 6 { 0.8 } else if n <= 9 { -1.8 } else { -6.0 }
+            if v.stop { e -= 4.0 }
+            if v.topic && n <= 7 { e += 2.2 }
+            if v.colon && n <= 6 { e += 0.6 }
+            if v.asks { e -= 2.4 }
+            if v.gap && !v.top { e += 0.7 }
+            if v.comma { e -= 1.8 }
+            if v.step { e -= 3.0 }
+            if v.verb && !v.topic { e -= 1.2 }
+            if v.last { e -= 3.5 }
+            e
+        }
+        3 | 4 => {
+            let e: f32 = if n >= 12 { 2.2 } else if n >= 8 { 0.6 } else if n >= 5 { -0.6 } else { -2.2 }
+            if full { e += 1.6 }
+            if v.verb { e += 1.2 }
+            if v.step { e -= 0.8 }
+            if kind == L_MORE && v.gap { e = L_NEVER }
+            e
+        }
+        5 => {
+            let e: f32 = if n <= 6 { 0.8 } else if n <= 12 { 0.3 } else { -1.8 }
+            if v.stop { e -= 1.0 }
+            if v.topic && !v.asks { e -= 1.4 }
+            if v.colon { e -= 1.0 }
+            if v.step { e -= 0.8 }
+            if v.gap { e -= 0.3 }
+            e
+        }
+        6 => if v.step { (if n <= 14 { 2.4 } else { 0.4 }) } else { -3.0 },
+        7 => if v.quoted { 3.5 } else { -7.0 },
+        8 => if v.code { 4.0 } else if v.indented { -2.0 } else { -8.0 },
+        _ => -9.0,
+    }
+}
+
+/// How well a kind follows another.
+priv fn follows(a: Sight, was: u64, b: Sight, kind: u64) -> f32 {
+    let gap = b.gap
+    // What its mark says is not to be argued with.
+    if b.given < L_KINDS { return 0.0 }
+    let near: f32 = if a.words > b.words + 5 || b.words > a.words + 5 { 0.0 } else { 0.4 }
+    if kind == L_MORE && (was != L_PARAGRAPH && was != L_MORE) { return if (was == L_BULLET || was == L_NUMBER) && !gap { if b.indented { 0.5 } else { -4.0 } } else { L_NEVER } }
+    match was {
+        0 => match kind { 1 => 0.4, 3 => 0.6, 0 => L_NEVER, _ => -0.4 },
+        1 | 2 => match kind { 1 => if gap { -1.2 } else { -2.2 }, 3 => 0.4, 5 | 6 => 0.9, _ => 0.2 },
+        3 | 4 => match kind {
+            1 => 0.7,
+            3 => if !gap && !b.upper { -0.6 } else { 0.4 },
+            4 => if b.upper && a.stop { 0.0 } else { 0.7 },
+            5 => if a.colon { 2.2 } else { -1.6 },
+            6 => if a.colon { 2.2 } else { -0.3 },
+            _ => 0.0,
+        },
+        5 => match kind { 5 => (if gap { 0.2 } else { 1.1 }) + near, 1 => if gap { 0.4 } else { -0.7 }, 3 => if gap { 0.3 } else { -1.7 }, 6 => -1.4, _ => -0.3 },
+        6 => match kind { 6 => (if gap { 0.2 } else { 1.1 }) + near, 5 => -1.6, 1 => if gap { 0.4 } else { -0.5 }, 3 => if gap { 0.3 } else { -1.7 }, _ => -0.3 },
+        8 => match kind { 8 => if gap { 0.5 } else { 2.5 }, 5 => -1.2, _ => 0.0 },
+        _ => 0.0,
+    }
+}
+
+priv fn sum(a: f32, b: f32) -> f32 {
+    let (hi, lo) = if a > b { (a, b) } else { (b, a) }
+    if hi - lo > 16.0 { hi } else { hi + (1.0 + (lo - hi).exp()).ln() }
+}
+
+/// A line's kind, and how sure that is, from 0 to 1.
+pub struct Guess { kind: str, sure: f32 }
+
+/// Reads a whole text: one guess for each line that is not empty.
+pub fn guess(source: str) -> Vec<Guess> {
+    let s = std.bytes.of_str(source)
+    let lines: Vec<Sight> = []
+    let at: u64 = 0
+    let gap = true
+    let fence = false
+    while at < s.len() {
+        let end = line_end(s, at)
+        let t = trim(s, at, end)
+        if t.to == t.from { gap = true }
+        else {
+            let v = looks(s, at, end, gap, lines.len() == 0)
+            let edge = starts(s, t.from, b"```") || starts(s, t.from, b"~~~")
+            if fence || edge { v.given = L_CODE }
+            if edge { fence = !fence }
+            lines.push(v)
+            gap = false
+        }
+        at = end + 1
+    }
+    let n = lines.len()
+    if n == 0 { return [] }
+    lines[n - 1].last = true
+    let own = [0.0f32 for _ in 0..n * L_KINDS]
+    for i in 0..n { for k in 0..L_KINDS { own[i * L_KINDS + k] = fits(lines[i], k) } }
+    // Forward: how likely the lines so far are, when this one is of a kind. Backward: the lines to come.
+    let ahead = [L_NEVER * 100.0 for _ in 0..n * L_KINDS]
+    let back = [0.0f32 for _ in 0..n * L_KINDS]
+    for k in 0..L_KINDS { ahead[k] = own[k] + (if k == L_MORE { L_NEVER } else { 0.0 }) }
+    for i in 1..n {
+        for k in 0..L_KINDS {
+            let all: f32 = L_NEVER * 100.0
+            for w in 0..L_KINDS { all = sum(all, ahead[(i - 1) * L_KINDS + w] + follows(lines[i - 1], w, lines[i], k)) }
+            ahead[i * L_KINDS + k] = all + own[i * L_KINDS + k]
+        }
+    }
+    for j in 1..n {
+        let i = n - 1 - j
+        for w in 0..L_KINDS {
+            let all: f32 = L_NEVER * 100.0
+            for k in 0..L_KINDS { all = sum(all, back[(i + 1) * L_KINDS + k] + own[(i + 1) * L_KINDS + k] + follows(lines[i], w, lines[i + 1], k)) }
+            back[i * L_KINDS + w] = all
+        }
+    }
+    let total: f32 = L_NEVER * 100.0
+    for k in 0..L_KINDS { total = sum(total, ahead[(n - 1) * L_KINDS + k]) }
+    let out: Vec<Guess> = []
+    for i in 0..n {
+        let best: u64 = 0
+        for k in 1..L_KINDS { if ahead[i * L_KINDS + k] + back[i * L_KINDS + k] > ahead[i * L_KINDS + best] + back[i * L_KINDS + best] { best = k } }
+        out.push(Guess { kind: L_NAMES[best].clone(), sure: (ahead[i * L_KINDS + best] + back[i * L_KINDS + best] - total).exp() })
+    }
+    out
+}

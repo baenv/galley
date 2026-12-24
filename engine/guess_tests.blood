@@ -1,0 +1,111 @@
+/// Rough notes as people type them, each line with the kinds that would do for it.
+namespace galley
+
+test "reads rough notes: eigen" { assert misread(r"title|Lecture 4 Eigenvalues
+heading|what they are
+paragraph|an eigenvector keeps its direction when the matrix acts on it
+more paragraph|only the length changes by a factor called the eigenvalue
+heading|uses
+bullet|stability of systems
+bullet|3 kinds of pagerank
+bullet|vibration modes
+heading|how to find them
+number|first write down the characteristic polynomial
+number|then find its roots
+number|then solve for each vector
+code|np.linalg.eig(A)") == "" }
+
+test "reads rough notes: trip" { assert misread(r"title|weekend trip
+heading|to pack
+bullet|tent and two sleeping bags
+bullet|stove, gas
+bullet|rain jackets
+heading|plan
+paragraph|we leave on friday after work and drive to the lake, it takes about three hours.
+more paragraph|on saturday we walk around it.
+heading|before leaving
+number bullet|water the plants
+number bullet|turn off the boiler
+number bullet|lock the back door") == "" }
+
+test "reads rough notes: cell" { assert misread(r"title|Cell respiration - bio 12 march
+paragraph|cells turn glucose into atp, which is the energy they can use
+heading|stages
+number bullet paragraph|glycolysis happens in the cytoplasm and gives 2 atp
+number bullet more|krebs cycle happens in the matrix
+number bullet more|electron transport chain gives the most, about 34
+heading|why oxygen matters
+paragraph|oxygen takes the electrons at the end of the chain. without it everything backs up and the cell switches to fermentation
+heading|exam tip
+quote paragraph|prof said: know where each stage happens, not every enzyme") == "" }
+
+test "reads rough notes: prose" { assert misread(r"paragraph|I talked to Dana about the budget today and we agreed that the second half of the year needs more room.
+more paragraph|Dana will send new numbers on Monday.
+more paragraph|The office move is still open. Nobody has asked the landlord yet.") == "" }
+
+test "reads rough notes: given" { assert misread(r"heading|## Conserved things
+bullet|momentum
+bullet|angular momentum
+bullet|charge") == "" }
+
+test "reads rough notes: colon" { assert misread(r"title|Exam list
+paragraph heading|bring these things:
+bullet|passport
+bullet|two pens
+
+paragraph|the exam starts at nine and nobody gets in after that
+heading|questions
+bullet|how long is it?
+bullet|can we use a calculator?") == "" }
+
+test "reads rough notes: recipe" { assert misread(r"title|pancakes
+heading|what you need
+bullet|2 eggs
+bullet|a cup of flour
+bullet|milk
+heading|steps
+number|first mix the dry things
+number|then add eggs and milk
+number|finally fry them on low heat
+heading|notes
+paragraph|the first one always goes wrong because the pan is not hot enough yet") == "" }
+
+test "reads rough notes: setup" { assert misread(r"title|server setup
+paragraph|this is how I set up the build machine last week, it runs the nightly jobs.
+heading|install
+code|brew install postgresql
+code|git clone repo.git
+heading|problems
+bullet|port 5432 was taken
+bullet|disk almost full
+bullet|no backups") == "" }
+
+test "reads rough notes: history" { assert misread(r"title|French Revolution
+
+heading|causes
+bullet|debt from wars
+bullet|bad harvests
+bullet|unfair taxes
+
+heading|what happened in 1789
+paragraph|the estates general met in may, and the third estate declared itself the national assembly.
+more paragraph|the bastille fell in july.
+
+heading|why it matters
+paragraph|it ended feudal rights and spread the idea that power comes from citizens") == "" }
+
+/// The lines that are read as something else than they are.
+priv fn misread(want: str) -> str {
+    let source = std.bytes.Bytes.new()
+    let kinds: Vec<str> = []
+    for row in want.split("\n") {
+        let i = row.find("|") ?? 0
+        if i > 0 { kinds.push(row[0..i].clone()); source.push_str(row[i + 1..row.len()]) }
+        source.push_byte('\n')
+    }
+    let got = guess(source.to_str() ?? "")
+    assert got.len() == kinds.len()
+    let wrong = ""
+    for i in 0..got.len() { if !kinds[i].contains(got[i].kind) { wrong.push("line ${i + 1}: ${got[i].kind}, not ${kinds[i]}. ") } }
+    wrong
+}

@@ -22,11 +22,12 @@ priv fn is_marked(t: [u8]) -> bool {
 }
 
 /// Puts marks around a text's lines. The plan has one word for each line that is not empty, then, after an
-/// empty line, one phrase to a line that should be bold.
+/// empty line, one phrase to a line that should be bold. "number 4" goes on counting from a list above.
 pub fn shape(source: str, plan: str) -> str {
     let s = std.bytes.of_str(source)
     let p = std.bytes.of_str(plan)
     let kinds: Vec<u8> = []
+    let counts: Vec<u64> = []
     let bold: Vec<Slice> = []
     let at: u64 = 0
     let second = false
@@ -35,7 +36,14 @@ pub fn shape(source: str, plan: str) -> str {
         let t = trim(p, at, end)
         if t.to == t.from { second = true }
         else if second { bold.push(t) }
-        else { kinds.push(kind_of(slice_str(p, t))) }
+        else {
+            let word = t.from
+            while word < t.to && p[word] != ' ' { word += 1 }
+            let from: u64 = 0
+            for i in word..t.to { if p[i] >= '0' && p[i] <= '9' && from < 100000 { from = from * 10 + (p[i] - '0').to_u64() } }
+            kinds.push(kind_of(slice_str(p, Slice { from: t.from, to: word })))
+            counts.push(from)
+        }
         at = end + 1
     }
     let out = std.bytes.Bytes.with_capacity(s.len() + 256)
@@ -65,7 +73,7 @@ pub fn shape(source: str, plan: str) -> str {
             'H' => out.push_str("## "),
             'S' => out.push_str("### "),
             'B' => { out.push_bytes(s[at..t.from]); out.push_str("- ") }
-            'N' => { count += 1; out.push_str("$count. ") }
+            'N' => { count = if line <= counts.len() && counts[line - 1] > 0 { counts[line - 1] } else { count + 1 }; out.push_str("$count. ") }
             'Q' => out.push_str("> "),
             'C' | 'K' => out.push_bytes(s[at..t.from]),
             'M' => if last == 'Q' { out.push_str("> ") } else if last == 'B' || last == 'N' { out.push_str("  ") },

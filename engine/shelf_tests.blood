@@ -45,3 +45,11 @@ test "notes about the same thing are related" {
     let k = s.kin(1)
     assert k.related.len() == 1 && k.related[0].id == 2
 }
+
+test "a note is known by its own title, and by its file when it has none" {
+    let s = Shelf.new()
+    s.put(1, "Untitled 3", b"# Heat equation\n\nIt spreads.")
+    s.put(2, "Shopping", b"Milk.")
+    assert s.search("heat", 5)[0].title == "Heat equation"
+    assert s.search("shopping", 5)[0].title == "Shopping"
+}
