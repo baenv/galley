@@ -11,6 +11,7 @@ test "a note becomes LaTeX" {
         assert body("A \"b\" & 50% of `x_1` in **[[Heat|warm]]**.")? == "A ``b'' \\& 50\\% of \\texttt{x\\_1} in \\notelink{\\textbf{warm}}."
         assert body("Heat it")? == "Heat it"
         assert body("## One\n\nLet $$x$$\n\n$$$$\ny\n$$$$\n\nEnd[^1] again[^1].\n\n[^1]: Why.")? == "\\section{One}\n\nLet $$x$$\n\\[\ny\n\\]\n\n\nEnd\\footnote[1]{Why.} again\\protect\\footnotemark[1]."
+        assert body("a\n\n\n\nb")? == "a\n\n\\vspace{\\baselineskip}\n\n\\vspace{\\baselineskip}\n\nb"
         assert body("3. a\n4. b\n   - [x] c")? == "\\begin{enumerate}\n\\setcounter{enumi}{2}\n\\tightlist\n\\item a\n\\item b\n\\begin{itemize}\n\\tightlist\n\\item[$$\\boxtimes$$] c\n\\end{itemize}\n\\end{enumerate}"
         assert body("$$$$\\begin{align}a&=b\\end{align}$$$$")? == "\\begin{align}a&=b\\end{align}"
     }

@@ -9,10 +9,16 @@ extension NSAttributedString.Key {
     fileprivate static let within = NSAttributedString.Key("galley.within")
 }
 
-/// Where the note is written: plain Markdown, with its marks printed fainter than its words.
-final class Editor: NSTextView, NSTextStorageDelegate {
+/// Where the note is written. It holds the Markdown, the undo steps and the keyboard, and lies unseen over the
+/// set page: what is seen, the caret and marked text as well, is where the engine says the words are.
+final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     var onEdit: (() -> Void)?
+    /// The caret came to rest somewhere else.
     var onCaret: (() -> Void)?
+    /// The number of a link that was pressed, from 1.
+    var onLink: ((Int) -> Void)?
+    /// What a link says when the pointer rests on it, and whether it takes the Command key to follow it.
+    var link: ((Int) -> (tip: String, found: Bool)?)?
     var titles: () -> [String] = { [] }
     /// Takes a picture that was dropped or pasted and answers what a note calls it.
     var takePicture: ((Data, String, String) -> String?)?
@@ -22,45 +28,150 @@ final class Editor: NSTextView, NSTextStorageDelegate {
     private var loading = false
     private var formatted: [String] = []
 
-    static let font = Face.plain(14)
-    private static let spacing: NSParagraphStyle = { let p = NSMutableParagraphStyle(); p.lineSpacing = 6; return p }()
-    private static let plain: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Ink.body, .paragraphStyle: spacing]
+    private static let plain: [NSAttributedString.Key: Any] = [.font: Face.plain(14), .foregroundColor: NSColor.clear]
 
-    /// An editor in its scroll view.
-    static func make() -> (NSScrollView, Editor) {
-        let storage = NSTextStorage(), layout = NSLayoutManager(), box = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
-        box.widthTracksTextView = true
+    private var paper: Paper!, desk: Desk!
+    private let stick = CALayer()
+    private var glows: [CALayer] = [], lines_: [CALayer] = []
+    private let hint = Label("", Ink.faint)
+    private let picks = Picks()
+
+    /// An editor over a page.
+    static func make(_ paper: Paper, _ desk: Desk) -> Editor {
+        let storage = NSTextStorage(), layout = NSLayoutManager(), box = NSTextContainer(size: NSSize(width: 800, height: CGFloat.greatestFiniteMagnitude))
+        box.widthTracksTextView = false
         layout.allowsNonContiguousLayout = true
+        layout.backgroundLayoutEnabled = false
         storage.addLayoutManager(layout)
         layout.addTextContainer(box)
-        let e = Editor(frame: NSRect(x: 0, y: 0, width: 400, height: 400), textContainer: box)
-        e.minSize = .zero
-        e.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        e.isVerticallyResizable = true
-        e.autoresizingMask = [.width]
-        e.textContainerInset = NSSize(width: 28, height: 12)
-        e.backgroundColor = Ink.ground
-        e.insertionPointColor = Ink.red
-        e.selectedTextAttributes = [.backgroundColor: Ink.deep.withAlphaComponent(0.55)]
+        let e = Editor(frame: paper.table.bounds, textContainer: box)
+        (e.paper, e.desk) = (paper, desk)
+        e.isVerticallyResizable = false
+        e.isHorizontallyResizable = false
+        e.autoresizingMask = [.width, .height]
+        e.drawsBackground = false
+        e.wantsLayer = true
+        e.insertionPointColor = .clear
+        e.selectedTextAttributes = [:]
         e.typingAttributes = plain
         e.allowsUndo = true
         e.isRichText = false
         e.importsGraphics = false
         e.usesFindBar = true
-        e.isIncrementalSearchingEnabled = true
+        e.focusRingType = .none
+        e.inlinePredictionType = .no
+        if #available(macOS 15, *) { e.writingToolsBehavior = .none }
         for off in [\NSTextView.isAutomaticQuoteSubstitutionEnabled, \.isAutomaticDashSubstitutionEnabled, \.isAutomaticTextReplacementEnabled, \.isAutomaticSpellingCorrectionEnabled, \.isAutomaticLinkDetectionEnabled, \.isAutomaticDataDetectionEnabled, \.isContinuousSpellCheckingEnabled, \.smartInsertDeleteEnabled] { e[keyPath: off] = false }
         e.setAccessibilityLabel("Note, in Markdown")
         storage.delegate = e
-        let s = NSScrollView()
-        s.documentView = e
-        s.hasVerticalScroller = true
-        s.scrollerStyle = .overlay
-        s.scrollerKnobStyle = .light
-        s.backgroundColor = Ink.ground
-        s.drawsBackground = true
+        e.stick.backgroundColor = Ink.red.cgColor
+        e.stick.zPosition = 10
+        e.stick.actions = Editor.still
+        paper.table.layer!.addSublayer(e.stick)
+        paper.table.addSubview(e.hint)
+        paper.table.addSubview(e)
+        paper.table.addSubview(e.picks)
+        e.hint.font = Type.font(0, 17.5).map { $0 as NSFont } ?? Face.plain(14)
+        e.hint.stringValue = "Just type. It comes out as LaTeX."
+        e.picks.onPick = { [weak e] in e?.take($0) }
+        paper.onMoved = { [weak e] in e?.rest() }
         NotificationCenter.default.addObserver(e, selector: #selector(undone), name: .NSUndoManagerDidUndoChange, object: nil)
-        return (s, e)
+        return e
     }
+
+    private static let still: [String: CAAction] = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull(), "frame": NSNull(), "contents": NSNull()]
+
+    // Nothing of it is drawn.
+    override var wantsUpdateLayer: Bool { true }
+    override func updateLayer() {}
+    override func draw(_ r: NSRect) {}
+    override func drawBackground(in r: NSRect) {}
+    override func drawInsertionPoint(in r: NSRect, color: NSColor, turnedOn: Bool) {}
+
+    // MARK: Places
+
+    /// The text as the engine counts it.
+    private(set) var bytes = Data()
+    private var wide = false
+    /// Set between a change of the text and its reading: until then no place in it can be asked for.
+    private var stale = false
+
+    /// Reads the text again for the engine. Called once after each change.
+    func measure() { stale = false; bytes = Data(string.utf8); wide = bytes.count != text.length }
+
+    /// The byte at a place in the text, and the place of a byte.
+    func byte(_ at: Int) -> Int {
+        guard wide else { return min(at, bytes.count) }
+        return bytes.withUnsafeBytes { p in
+            var units = 0, i = 0
+            while i < p.count, units < at { let b = p[i]; if b < 0x80 { i += 1 } else if b < 0xE0 { i += 2 } else if b < 0xF0 { i += 3 } else { i += 4; units += 1 }; units += 1 }
+            return min(i, p.count)
+        }
+    }
+    func unit(_ byte: Int) -> Int {
+        guard wide else { return min(byte, bytes.count) }
+        return bytes.withUnsafeBytes { p in
+            var units = 0, i = 0
+            while i < min(byte, p.count) { let b = p[i]; if b < 0x80 { i += 1 } else if b < 0xE0 { i += 2 } else if b < 0xF0 { i += 3 } else { i += 4; units += 1 }; units += 1 }
+            return units
+        }
+    }
+
+    /// Where the caret stands, when there is one: the marks around it are shown.
+    var focus: Int? { selectedRange().length == 0 && window?.firstResponder === self ? byte(selectedRange().location) : nil }
+
+    private func rect(_ at: Int) -> CGRect? { desk.caret(byte(at)).map(paper.box(of:)) }
+    private func place(_ p: CGPoint) -> Int { let q = paper.onPage(p); return unit(desk.hit(q.page, q.at)) }
+    private func place(_ e: NSEvent) -> Int { place(paper.table.convert(e.locationInWindow, from: nil)) }
+
+    /// Shows the caret or what is selected, on the page as it is set now.
+    func point() {
+        let r = selectedRange(), on = window?.firstResponder === self
+        let spot = r.length == 0 ? rect(r.location) : nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let spot, on, window?.isKeyWindow == true, isEditable { if stick.frame != spot || stick.isHidden { stick.frame = spot; stick.isHidden = false; blink() } } else { stick.isHidden = true }
+        let marked = hasMarkedText() ? markedRange() : NSRange()
+        lay(&glows, r.length == 0 ? [] : desk.patches(byte(r.location), byte(NSMaxRange(r))).map { paper.onTable($0.page, $0.box) }, on ? Ink.deep.withAlphaComponent(0.6) : Ink.line, -1)
+        lay(&lines_, marked.length == 0 ? [] : desk.patches(byte(marked.location), byte(NSMaxRange(marked))).map { let b = paper.onTable($0.page, $0.box); return CGRect(x: b.minX, y: b.maxY - 2, width: b.width, height: 1) }, Ink.dim, 5)
+        CATransaction.commit()
+        hint.isHidden = !string.isEmpty || !isEditable
+        if !hint.isHidden, let b = rect(0) { hint.frame = CGRect(x: b.minX + 6, y: b.midY - 14, width: 420, height: 28) }
+        if !picks.isHidden, let spot { picks.stand(below: spot, in: paper.contentView.bounds) }
+    }
+
+    private func lay(_ layers: inout [CALayer], _ boxes: [CGRect], _ colour: NSColor, _ z: CGFloat) {
+        while layers.count < boxes.count { let l = CALayer(); l.zPosition = z; l.actions = Editor.still; paper.table.layer!.addSublayer(l); layers.append(l) }
+        for (i, l) in layers.enumerated() { l.isHidden = i >= boxes.count; if i < boxes.count { l.frame = boxes[i]; l.backgroundColor = colour.cgColor } }
+    }
+
+    private func blink() {
+        stick.removeAllAnimations()
+        let a = CAKeyframeAnimation(keyPath: "opacity")
+        a.values = [1, 1, 0, 0]; a.keyTimes = [0, 0.55, 0.6, 1]; a.duration = 1.1; a.repeatCount = .infinity
+        stick.add(a, forKey: "blink")
+    }
+
+    func seeCaret(middle: Bool = false) { if let r = rect(selectedRange().location) { paper.see(r, middle: middle) } }
+
+    override func scrollRangeToVisible(_ r: NSRange) { if !loading, !stale, let b = rect(r.location) { paper.see(b) } }
+    override func showFindIndicator(for r: NSRange) { scrollRangeToVisible(r) }
+    override func firstRect(forCharacterRange r: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        actualRange?.pointee = r
+        guard let b = rect(r.location), let window else { return .zero }
+        return window.convertToScreen(paper.table.convert(b, to: nil))
+    }
+    override func characterIndexForInsertion(at p: NSPoint) -> Int { place(paper.table.convert(p, from: self)) }
+    override func characterIndex(for p: NSPoint) -> Int { window.map { place(paper.table.convert($0.convertPoint(fromScreen: p), from: nil)) } ?? 0 }
+    override func accessibilityFrame(for r: NSRange) -> NSRect { firstRect(forCharacterRange: r, actualRange: nil) }
+
+    override func becomeFirstResponder() -> Bool { let ok = super.becomeFirstResponder(); if ok { DispatchQueue.main.async { self.onCaret?() } }; return ok }
+    override func resignFirstResponder() -> Bool { let ok = super.resignFirstResponder(); if ok { picks.hide(); DispatchQueue.main.async { self.onCaret?() } }; return ok }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        for n in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] { NotificationCenter.default.addObserver(self, selector: #selector(keyed), name: n, object: window) }
+    }
+    @objc private func keyed() { point() }
 
     var text: NSString { string as NSString }
 
@@ -77,7 +188,10 @@ final class Editor: NSTextView, NSTextStorageDelegate {
         paint(NSRange(location: 0, length: text.length))
         setSelectedRange(NSRange(location: 0, length: 0))
         loading = false
-        scroll(.zero)
+        measure()
+        picks.hide()
+        paper.contentView.scroll(to: .zero)
+        paper.reflectScrolledClipView(paper.contentView)
     }
 
     /// Takes in what somebody else wrote to the note, and leaves the caret by the same words when it can.
@@ -86,17 +200,19 @@ final class Editor: NSTextView, NSTextStorageDelegate {
         let common = (s as NSString).commonPrefix(with: before, options: .literal)
         let shift = (s as NSString).length - text.length
         let same = (common as NSString).length == caret
-        let see = enclosingScrollView?.contentView.bounds.origin
+        let see = paper.contentView.bounds.origin
         open(s)
         let at = same ? caret : max(0, min(caret + shift, text.length))
         setSelectedRange(NSRange(location: at, length: 0))
-        if let see { scroll(see) }
+        paper.contentView.scroll(to: see)
     }
 
     // MARK: Changes
 
     func textStorage(_ s: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions, range: NSRange, changeInLength: Int) {
-        guard mask.contains(.editedCharacters), !loading else { return }
+        guard mask.contains(.editedCharacters) else { return }
+        stale = true
+        if loading { return }
         fresh = fresh.map { NSUnionRange(NSRange(location: min($0.location, range.location), length: min($0.length + max(changeInLength, 0), s.length - min($0.location, range.location))), range) } ?? range
     }
 
@@ -108,10 +224,26 @@ final class Editor: NSTextView, NSTextStorageDelegate {
             if undoManager?.isUndoing != true && undoManager?.isRedoing != true && !shaping && r.length > 0 { textStorage!.addAttributes([.rough: true, .typed: true], range: r) }
             paint(r)
         }
-        onEdit?()
+        changed()
     }
 
-    private var shaping = false
+    /// Letters that an input method is still putting together show on the page as well.
+    override func setMarkedText(_ s: Any, selectedRange r: NSRange, replacementRange p: NSRange) {
+        super.setMarkedText(s, selectedRange: r, replacementRange: p)
+        changed()
+    }
+    override func unmarkText() { super.unmarkText(); point() }
+
+    private func changed() {
+        guard !loading else { return }
+        measure()
+        goal = nil
+        onEdit?()
+        seeCaret()
+        offer()
+    }
+
+    private var shaping = false, dragging = false
 
     /// Puts another text in place of a part, as one step that can be undone. The caret stays by its words.
     func put(_ new: String, in r: NSRange, name: String) {
@@ -120,7 +252,9 @@ final class Editor: NSTextView, NSTextStorageDelegate {
         breakUndoCoalescing()
         shaping = true
         undoManager?.beginUndoGrouping()
-        textStorage!.replaceCharacters(in: r, with: NSAttributedString(string: new, attributes: Editor.plain))
+        // Words that were typed stay typed when they are given marks.
+        let mine = Editor.plain.merging(wasTyped(r) ? [.typed: true] : [:]) { a, _ in a }
+        textStorage!.replaceCharacters(in: r, with: NSAttributedString(string: new, attributes: mine))
         didChangeText()
         undoManager?.setActionName(name)
         undoManager?.endUndoGrouping()
@@ -144,21 +278,45 @@ final class Editor: NSTextView, NSTextStorageDelegate {
         for old in formatted where text.range(of: old).location != NSNotFound { for l in old.split(separator: "\n") { declined.insert(l.trimmingCharacters(in: .whitespaces)) } }
     }
 
+    /// The lines around the caret, up to the nearest empty ones: what somebody is writing now.
+    var block: NSRange {
+        let at = selectedRange(), t = text
+        var (from, to) = (t.lineRange(for: at).location, NSMaxRange(t.lineRange(for: at)))
+        while from > 0, !blank(from - 1) { from = t.lineRange(for: NSRange(location: from - 1, length: 0)).location }
+        while to < t.length, !blank(to) { to = NSMaxRange(t.lineRange(for: NSRange(location: to, length: 0))) }
+        return NSRange(location: from, length: to - from)
+    }
+
+    /// Does something to the note, and leaves the caret where it was in the window.
+    func steady(_ act: () -> Void) {
+        let was = rect(selectedRange().location)
+        act()
+        guard let was, let now = rect(selectedRange().location), abs(now.minY - was.minY) > 0.5 else { return }
+        let see = paper.contentView.bounds.origin
+        paper.contentView.scroll(to: paper.contentView.constrainBoundsRect(NSRect(origin: NSPoint(x: see.x, y: see.y + now.minY - was.minY), size: paper.contentView.bounds.size)).origin)
+        paper.reflectScrolledClipView(paper.contentView)
+    }
+
     /// The lines that are not empty.
     struct Line { let range: NSRange, text: String, rough: Bool }
     func lines() -> [Line] {
+        Editor.lines(of: text).map { l in
+            var all = NSRange()
+            let v = textStorage!.attribute(.rough, at: l.range.location, longestEffectiveRange: &all, in: l.range)
+            return Line(range: l.range, text: l.text, rough: v != nil && all.length == l.range.length)
+        }
+    }
+
+    /// Those of any text. `each` hears of every line, empty ones too.
+    static func lines(of t: NSString, each: (NSRange, Bool) -> Void = { _, _ in }) -> [Line] {
         var out: [Line] = []
-        let t = text
         var at = 0
         while at < t.length {
             var end = 0, content = 0
             t.getLineStart(nil, end: &end, contentsEnd: &content, for: NSRange(location: at, length: 0))
-            let r = NSRange(location: at, length: content - at), s = t.substring(with: r)
-            if !s.allSatisfy(\.isWhitespace) {
-                var all = NSRange()
-                let v = textStorage!.attribute(.rough, at: at, longestEffectiveRange: &all, in: r)
-                out.append(Line(range: r, text: s, rough: v != nil && all.length == r.length))
-            }
+            let r = NSRange(location: at, length: content - at), s = t.substring(with: r), empty = s.allSatisfy(\.isWhitespace)
+            each(r, empty)
+            if !empty { out.append(Line(range: r, text: s, rough: false)) }
             at = end
         }
         return out
@@ -177,24 +335,214 @@ final class Editor: NSTextView, NSTextStorageDelegate {
 
     // MARK: Keys
 
-    override func insertNewline(_ sender: Any?) {
-        // A list goes on by itself; Return on an empty item ends it.
-        let caret = selectedRange(), t = text, line = t.lineRange(for: NSRange(location: caret.location, length: 0))
-        let head = t.substring(with: NSRange(location: line.location, length: caret.location - line.location)), whole = t.substring(with: line).trimmingCharacters(in: .newlines)
-        guard caret.length == 0, ending(line.location) == 0, let m = head.range(of: #"^\s*([-*+]|\d{1,4}[.)]|>)\s+"#, options: .regularExpression) else { super.insertNewline(sender); return }
-        let mark = String(head[m])
-        if whole.count == mark.count || whole.trimmingCharacters(in: .whitespaces) == mark.trimmingCharacters(in: .whitespaces) {
-            insertText("", replacementRange: NSRange(location: line.location, length: (whole as NSString).length))
-            return
-        }
-        var next = mark
-        if let n = Int(mark.filter(\.isNumber)), let d = mark.range(of: #"\d+"#, options: .regularExpression) { next.replaceSubrange(d, with: String(n + 1)) }
-        insertText("\n" + next, replacementRange: caret)
-        // The mark came from us, so only what follows is new.
-        settle(NSRange(location: caret.location, length: (next as NSString).length + 1))
+    private static let item = try! NSRegularExpression(pattern: #"^\s*([-*+](\s+\[[ xX]\])?|\d{1,4}[.)]|>)\s+"#)
+
+    /// The sign at the head of a line, as "  - ", up to where its words start.
+    private func sign(_ line: NSRange) -> NSRange? {
+        guard ending(line.location) == 0 else { return nil }
+        return Editor.item.firstMatch(in: string, range: line)?.range
     }
 
-    override func insertTab(_ sender: Any?) { if !indent(1) { insertText("  ", replacementRange: selectedRange()) } }
+    private func blank(_ at: Int) -> Bool { text.substring(with: text.lineRange(for: NSRange(location: at, length: 0))).allSatisfy(\.isWhitespace) }
+
+    override func insertNewline(_ sender: Any?) {
+        if !picks.isHidden, let t = picks.current { take(t); return }
+        // A list goes on by itself; Return on an empty item ends it.
+        let caret = selectedRange(), t = text, line = t.lineRange(for: NSRange(location: caret.location, length: 0))
+        let whole = t.substring(with: line).trimmingCharacters(in: .newlines)
+        if ending(line.location) != 0 {
+            // Code keeps its indent.
+            insertText("\n" + whole.prefix { $0 == " " || $0 == "\t" }.prefix(caret.location - line.location), replacementRange: caret)
+            return
+        }
+        if caret.length == 0, let m = sign(line), caret.location >= NSMaxRange(m) {
+            let mark = t.substring(with: m)
+            if m.length >= (whole as NSString).length {
+                if mark.hasPrefix(" "), indent(-1) { return }
+                // An empty line has to part what follows from the list.
+                let up = line.location > 0 && !blank(line.location - 1)
+                insertText(up ? "\n" : "", replacementRange: NSRange(location: line.location, length: (whole as NSString).length))
+                return
+            }
+            var next = mark.replacingOccurrences(of: "[x]", with: "[ ]", options: .caseInsensitive)
+            if let n = Int(mark.filter(\.isNumber)), let d = mark.range(of: #"\d+"#, options: .regularExpression) { next = mark.replacingCharacters(in: d, with: String(n + 1)) }
+            insertText("\n" + next, replacementRange: caret)
+            // The mark came from us, so only what follows is new.
+            settle(NSRange(location: caret.location, length: (next as NSString).length + 1))
+            return
+        }
+        insertText("\n", replacementRange: caret)
+    }
+
+    /// Shift Return: another line of the same item or paragraph.
+    override func insertLineBreak(_ sender: Any?) {
+        let caret = selectedRange(), line = text.lineRange(for: NSRange(location: caret.location, length: 0))
+        insertText("\n" + String(repeating: " ", count: sign(line)?.length ?? 0), replacementRange: caret)
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        let caret = selectedRange(), line = text.lineRange(for: NSRange(location: caret.location, length: 0))
+        // A bullet is one thing to the eye, so it goes as one.
+        if caret.length == 0, !hasMarkedText(), let m = sign(line), caret.location == NSMaxRange(m) {
+            if text.substring(with: m).hasPrefix(" "), indent(-1) { return }
+            // What is written there now is no part of the item above.
+            insertText(line.location > 0 && !blank(line.location - 1) ? "\n" : "", replacementRange: m)
+            return
+        }
+        super.deleteBackward(sender)
+    }
+    override func deleteToBeginningOfLine(_ s: Any?) { erase(to: unit(desk.edge(byte(selectedRange().location), end: false))) }
+    override func deleteToEndOfLine(_ s: Any?) { erase(to: unit(desk.edge(byte(selectedRange().location), end: true))) }
+    private func erase(to: Int) {
+        let r = selectedRange(), at = r.location
+        insertText("", replacementRange: r.length > 0 ? r : NSRange(location: min(at, to), length: abs(at - to)))
+    }
+
+    // MARK: Moving
+
+    private var goal: CGFloat?
+    private var anchor = 0
+
+    /// The end of the selection that moves.
+    private var tip: Int {
+        let r = selectedRange()
+        if r.length == 0 { anchor = r.location; return r.location }
+        if anchor == r.location { return NSMaxRange(r) }
+        if anchor != NSMaxRange(r) { anchor = r.location; return NSMaxRange(r) }
+        return r.location
+    }
+
+    private func go(_ to: Int, extend: Bool, keep: Bool = false) {
+        if !keep { goal = nil }
+        if extend { _ = tip; setSelectedRange(NSRange(location: min(anchor, to), length: abs(anchor - to))) } else { setSelectedRange(NSRange(location: to, length: 0)) }
+        if let r = rect(to) { paper.see(r) }
+    }
+
+    /// The next place to the left or right that looks different from this one.
+    private func next(_ at: Int, _ by: Int) -> Int {
+        let here = rect(at)
+        var i = at
+        while by > 0 ? i < text.length : i > 0 {
+            i = by > 0 ? NSMaxRange(text.rangeOfComposedCharacterSequence(at: i)) : text.rangeOfComposedCharacterSequence(at: i - 1).location
+            if i == 0 || i == text.length { return i }
+            if rect(i) == here { continue }
+            return unit(desk.snap(byte(i)))
+        }
+        return i
+    }
+
+    private func word(_ at: Int, _ by: Int) -> Int { textStorage!.nextWord(from: at, forward: by > 0) }
+    private func across(_ by: Int, extend: Bool) {
+        let r = selectedRange()
+        if r.length > 0 && !extend { go(by > 0 ? NSMaxRange(r) : r.location, extend: false) } else { go(next(tip, by), extend: extend) }
+    }
+    private func along(_ down: Bool, extend: Bool) {
+        let at = selectedRange().length > 0 && !extend ? (down ? NSMaxRange(selectedRange()) : selectedRange().location) : tip
+        let x = goal ?? desk.caret(byte(at))?.x ?? 0
+        go(unit(desk.step(byte(at), down: down, x: x)), extend: extend, keep: true)
+        goal = x
+    }
+    private func edge(_ end: Bool, extend: Bool) { go(unit(desk.edge(byte(tip), end: end)), extend: extend) }
+
+    override func moveLeft(_ s: Any?) { across(-1, extend: false) }
+    override func moveRight(_ s: Any?) { across(1, extend: false) }
+    override func moveBackward(_ s: Any?) { across(-1, extend: false) }
+    override func moveForward(_ s: Any?) { across(1, extend: false) }
+    override func moveLeftAndModifySelection(_ s: Any?) { across(-1, extend: true) }
+    override func moveRightAndModifySelection(_ s: Any?) { across(1, extend: true) }
+    override func moveUp(_ s: Any?) { if !picks.isHidden { picks.move(-1) } else { along(false, extend: false) } }
+    override func moveDown(_ s: Any?) { if !picks.isHidden { picks.move(1) } else { along(true, extend: false) } }
+    override func moveUpAndModifySelection(_ s: Any?) { along(false, extend: true) }
+    override func moveDownAndModifySelection(_ s: Any?) { along(true, extend: true) }
+    override func moveWordLeft(_ s: Any?) { go(word(tip, -1), extend: false) }
+    override func moveWordRight(_ s: Any?) { go(word(tip, 1), extend: false) }
+    override func moveWordLeftAndModifySelection(_ s: Any?) { go(word(tip, -1), extend: true) }
+    override func moveWordRightAndModifySelection(_ s: Any?) { go(word(tip, 1), extend: true) }
+    override func moveToLeftEndOfLine(_ s: Any?) { edge(false, extend: false) }
+    override func moveToRightEndOfLine(_ s: Any?) { edge(true, extend: false) }
+    override func moveToBeginningOfLine(_ s: Any?) { edge(false, extend: false) }
+    override func moveToEndOfLine(_ s: Any?) { edge(true, extend: false) }
+    override func moveToLeftEndOfLineAndModifySelection(_ s: Any?) { edge(false, extend: true) }
+    override func moveToRightEndOfLineAndModifySelection(_ s: Any?) { edge(true, extend: true) }
+    override func moveToBeginningOfLineAndModifySelection(_ s: Any?) { edge(false, extend: true) }
+    override func moveToEndOfLineAndModifySelection(_ s: Any?) { edge(true, extend: true) }
+    override func moveToBeginningOfDocument(_ s: Any?) { go(0, extend: false) }
+    override func moveToEndOfDocument(_ s: Any?) { go(text.length, extend: false) }
+    override func moveToBeginningOfDocumentAndModifySelection(_ s: Any?) { go(0, extend: true) }
+    override func moveToEndOfDocumentAndModifySelection(_ s: Any?) { go(text.length, extend: true) }
+    override func pageUp(_ s: Any?) { leaf(-1) }
+    override func pageDown(_ s: Any?) { leaf(1) }
+    override func scrollPageUp(_ s: Any?) { leaf(-1) }
+    override func scrollPageDown(_ s: Any?) { leaf(1) }
+    private func leaf(_ by: CGFloat) {
+        guard let r = rect(tip) else { return }
+        go(place(CGPoint(x: r.midX, y: r.midY + by * paper.contentView.bounds.height * 0.85)), extend: false)
+    }
+    override func cancelOperation(_ s: Any?) { if !picks.isHidden { picks.hide() } }
+
+    // MARK: The pointer
+
+    private func zone(_ e: NSEvent) -> (box: CGRect, link: Int)? {
+        let p = paper.table.convert(e.locationInWindow, from: nil)
+        return paper.zones.first { $0.box.insetBy(dx: -1, dy: -2).contains(p) }
+    }
+
+    override func mouseDown(with e: NSEvent) {
+        window?.makeFirstResponder(self)
+        picks.hide()
+        // A link is followed, but not one whose words are being changed.
+        var pressed: Int?
+        if e.clickCount == 1, let z = zone(e), let l = link?(z.link), !l.found || e.modifierFlags.contains(.command), !(focus != nil && !stick.isHidden && z.box.insetBy(dx: -24, dy: -4).intersects(stick.frame)) { pressed = z.link }
+        let unit: NSSelectionGranularity = e.clickCount == 2 ? .selectByWord : e.clickCount > 2 ? .selectByParagraph : .selectByCharacter
+        let old = selectedRange()
+        var from = place(e)
+        if e.modifierFlags.contains(.shift) { _ = tip; from = anchor; pressed = nil }
+        func cover(_ to: Int) -> NSRange {
+            let r = NSRange(location: min(from, to), length: abs(from - to))
+            return unit == .selectByCharacter ? r : selectionRange(forProposedRange: r, granularity: unit)
+        }
+        // The page stays as it is set until the button is up, so that nothing moves under the pointer.
+        dragging = true
+        if pressed == nil { setSelectedRange(cover(place(e))); point() }
+        let start = e.locationInWindow
+        while let n = window?.nextEvent(matching: [.leftMouseDragged, .leftMouseUp]) {
+            if n.type == .leftMouseUp { break }
+            if pressed != nil, hypot(n.locationInWindow.x - start.x, n.locationInWindow.y - start.y) < 4 { continue }
+            pressed = nil
+            _ = autoscroll(with: n)
+            setSelectedRange(cover(place(n)))
+            point()
+        }
+        dragging = false
+        anchor = from
+        goal = nil
+        if let pressed { setSelectedRange(old); onLink?(pressed) } else { onCaret?() }
+    }
+
+    override func menu(for e: NSEvent) -> NSMenu? {
+        let at = place(e), r = selectedRange()
+        if !NSLocationInRange(at, r) && at != NSMaxRange(r) { window?.makeFirstResponder(self); setSelectedRange(NSRange(location: at, length: 0)) }
+        let m = NSMenu()
+        for (t, s) in [("Cut", #selector(cut(_:))), ("Copy", #selector(copy(_:))), ("Paste", #selector(paste(_:))), ("Select All", #selector(selectAll(_:)))] { m.addItem(withTitle: t, action: s, keyEquivalent: "") }
+        return m
+    }
+
+    override func mouseMoved(with e: NSEvent) { (zone(e) == nil ? NSCursor.iBeam : .pointingHand).set() }
+    override func cursorUpdate(with e: NSEvent) { mouseMoved(with: e) }
+    override func resetCursorRects() {
+        addCursorRect(visibleRect, cursor: .iBeam)
+        for z in paper.zones { addCursorRect(z.box, cursor: .pointingHand) }
+    }
+
+    /// Links are somewhere else now: their pointers and tips go with them.
+    func rest() {
+        window?.invalidateCursorRects(for: self)
+        removeAllToolTips()
+        for z in paper.zones { addToolTip(z.box, owner: self, userData: UnsafeMutableRawPointer(bitPattern: z.link)) }
+    }
+    @objc func view(_ v: NSView, stringForToolTip: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String { link?(Int(bitPattern: userData))?.tip ?? "" }
+
+    override func insertTab(_ sender: Any?) { if !picks.isHidden, let t = picks.current { take(t) } else if !indent(1) { insertText("  ", replacementRange: selectedRange()) } }
     override func insertBacktab(_ sender: Any?) { _ = indent(-1) }
 
     /// Moves the items under the selection in or out. Answers false when there is none.
@@ -215,9 +563,24 @@ final class Editor: NSTextView, NSTextStorageDelegate {
         return true
     }
 
-    override func insertText(_ s: Any, replacementRange r: NSRange) {
-        super.insertText(s, replacementRange: r)
-        if (s as? String) == "[", linkStart() == selectedRange().location { complete(nil) }
+    // MARK: Links to other notes
+
+    /// Titles to choose from, while the name of a link is being written.
+    private func offer() {
+        guard let from = linkStart(), window?.firstResponder === self else { picks.hide(); return }
+        let part = text.substring(with: NSRange(location: from, length: selectedRange().location - from))
+        func rank(_ t: String) -> (Int, String) { (t.range(of: part, options: [.caseInsensitive, .diacriticInsensitive, .anchored]) != nil ? 0 : 1, t.lowercased()) }
+        let all = titles().filter { part.isEmpty || $0.range(of: part, options: [.caseInsensitive, .diacriticInsensitive]) != nil }.sorted { rank($0) < rank($1) }
+        if all.isEmpty { picks.hide(); return }
+        picks.show(Array(all.prefix(8)))
+        point()
+    }
+
+    private func take(_ title: String) {
+        guard let from = linkStart() else { picks.hide(); return }
+        let at = selectedRange().location, closed = at + 2 <= text.length && text.substring(with: NSRange(location: at, length: 2)) == "]]"
+        insertText(title + "]]", replacementRange: NSRange(location: from, length: at - from + (closed ? 2 : 0)))
+        picks.hide()
     }
 
     /// Where the title of the link being written starts.
@@ -229,29 +592,9 @@ final class Editor: NSTextView, NSTextStorageDelegate {
         return line.location + NSMaxRange(open)
     }
 
-    override var rangeForUserCompletion: NSRange { linkStart().map { NSRange(location: $0, length: selectedRange().location - $0) } ?? NSRange(location: NSNotFound, length: 0) }
-
-    override func completions(forPartialWordRange r: NSRange, indexOfSelectedItem i: UnsafeMutablePointer<Int>) -> [String]? {
-        guard r.location != NSNotFound else { return nil }
-        i.pointee = -1
-        let part = text.substring(with: r)
-        let all = titles().filter { part.isEmpty || $0.range(of: part, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
-        return Array(all.sorted { ($0.lowercased().hasPrefix(part.lowercased()) ? 0 : 1, $0.lowercased()) < ($1.lowercased().hasPrefix(part.lowercased()) ? 0 : 1, $1.lowercased()) }.prefix(12))
-    }
-
-    override func insertCompletion(_ word: String, forPartialWordRange r: NSRange, movement: Int, isFinal: Bool) {
-        let taken = isFinal && movement != NSTextMovement.cancel.rawValue && movement != NSTextMovement.left.rawValue && movement != NSTextMovement.right.rawValue
-        super.insertCompletion(word, forPartialWordRange: r, movement: movement, isFinal: isFinal)
-        guard taken else { return }
-        let at = selectedRange()
-        let after = NSMaxRange(at)
-        if after + 2 <= text.length, text.substring(with: NSRange(location: after, length: 2)) == "]]" { setSelectedRange(NSRange(location: after + 2, length: 0)) }
-        else { super.insertText("]]", replacementRange: NSRange(location: after, length: 0)) }
-    }
-
     override func setSelectedRanges(_ r: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(r, affinity: affinity, stillSelecting: stillSelecting)
-        if !stillSelecting && !loading { onCaret?() }
+        if !stillSelecting && !stale && !loading && !dragging { onCaret?() }
     }
 
     // MARK: Pictures
@@ -290,16 +633,11 @@ final class Editor: NSTextView, NSTextStorageDelegate {
         return true
     }
 
-    // MARK: Colour
-
-    private static func find(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
-    private static let fence = find("^\\s*(```|~~~)"), heading = find("^(#{1,6})\\s+(.*)$"), mark = find("^\\s*([-*+]|\\d{1,4}[.)])\\s"), quote = find("^\\s*>+\\s?"), rule = find("^\\s*(-{3,}|\\*{3,})\\s*$")
-    private static let code = find("`[^`\n]+`"), math = find("\\$\\$[^\n]*?\\$\\$|(?<![\\\\$])\\$(?!\\s)[^$\n]*?(?<![\\s\\\\])\\$"), bold = find("(\\*\\*|__)(?=\\S)(.+?)(?<=\\S)\\1"), slant = find("(?<![*\\w])\\*(?=[^\\s*])([^*\n]+?)(?<=[^\\s*])\\*(?![*\\w])")
-    private static let link = find("\\[\\[[^\\]\n]+\\]\\]"), web = find("!?\\[([^\\]\n]*)\\]\\([^)\n]*\\)"), foot = find("\\[\\^[^\\]\n]+\\]:?")
+    // MARK: Code and math
 
     private func ending(_ at: Int) -> Int { at > 0 ? textStorage!.attribute(.within, at: at - 1, effectiveRange: nil) as? Int ?? 0 : 0 }
 
-    /// Colours the lines of a range, and the lines after it for as long as they read differently than before.
+    /// Notes what the lines of a range end inside of, and the lines after it for as long as that changes.
     private func paint(_ r: NSRange) {
         let s = textStorage!, t = text
         var at = t.lineRange(for: NSRange(location: min(r.location, t.length), length: 0)).location
@@ -316,32 +654,52 @@ final class Editor: NSTextView, NSTextStorageDelegate {
     }
 
     private func paint(_ line: NSRange, _ inside: Int) -> Int {
-        let s = textStorage!, t = string
-        s.addAttributes(Editor.plain, range: line)
-        s.removeAttribute(.backgroundColor, range: line)
-        func ink(_ c: NSColor, _ r: NSRange, _ f: NSFont? = nil) { s.addAttribute(.foregroundColor, value: c, range: r); if let f { s.addAttribute(.font, value: f, range: r) } }
-        func hit(_ e: NSRegularExpression) -> NSTextCheckingResult? { e.firstMatch(in: t, range: line) }
-        func each(_ e: NSRegularExpression, _ use: (NSTextCheckingResult) -> Void) { e.enumerateMatches(in: t, range: line) { m, _, _ in if let m { use(m) } } }
-        func end(_ n: Int) -> Int { s.addAttribute(.within, value: n, range: line); return n }
-        let words = text.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
-        if inside == 1 || hit(Editor.fence) != nil {
-            let edge = hit(Editor.fence) != nil
-            ink(edge ? Ink.faint : Ink.rose, line)
-            return end(edge ? 1 - inside : 1)
-        }
-        if inside == 2 { ink(Ink.coral, line); return end(words.hasSuffix("$$") || words.hasSuffix("\\]") ? 0 : 2) }
-        if words.hasPrefix("$$") && (words.count < 4 || !words.dropFirst(2).contains("$$")) || words.hasPrefix("\\[") && !words.contains("\\]") { ink(Ink.coral, line); return end(2) }
-        if let m = hit(Editor.heading) { ink(Ink.white, m.range(at: 2), Face.bold(m.range(at: 1).length == 1 ? 17 : 14)); ink(Ink.red, m.range(at: 1), m.range(at: 1).length == 1 ? Face.bold(17) : nil) }
-        if hit(Editor.rule) != nil { ink(Ink.faint, line); return end(0) }
-        if let m = hit(Editor.quote) { ink(Ink.dim, line); ink(Ink.red, m.range) }
-        if let m = hit(Editor.mark) { ink(Ink.red, m.range(at: 1)) }
-        each(Editor.bold) { m in ink(Ink.white, m.range(at: 2), Face.bold(14)); for p in [m.range.location, NSMaxRange(m.range) - 2] { ink(Ink.faint, NSRange(location: p, length: 2)) } }
-        each(Editor.slant) { m in ink(Ink.white, m.range(at: 1)); for p in [m.range.location, NSMaxRange(m.range) - 1] { ink(Ink.faint, NSRange(location: p, length: 1)) } }
-        each(Editor.web) { m in ink(Ink.faint, m.range); ink(Ink.rose, m.range(at: 1)) }
-        each(Editor.foot) { ink(Ink.faint, $0.range) }
-        each(Editor.link) { ink(Ink.red, $0.range) }
-        each(Editor.math) { ink(Ink.coral, $0.range) }
-        each(Editor.code) { ink(Ink.rose, $0.range) }
-        return end(0)
+        let n = Editor.after(text.substring(with: line), inside)
+        textStorage!.addAttribute(.within, value: n, range: line)
+        return n
     }
+
+    /// What a line ends inside of, given what it starts in: 1 code, 2 displayed math.
+    static func after(_ line: String, _ inside: Int) -> Int {
+        let words = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if words.hasPrefix("```") || words.hasPrefix("~~~") { return 1 - min(inside, 1) }
+        if inside == 1 { return 1 }
+        if inside == 2 { return words.hasSuffix("$$") || words.hasSuffix("\\]") ? 0 : 2 }
+        return words.hasPrefix("$$") && (words.count < 4 || !words.dropFirst(2).contains("$$")) || words.hasPrefix("\\[") && !words.contains("\\]") ? 2 : 0
+    }
+}
+
+/// Titles of notes below the caret, to pick one from.
+final class Picks: NSView {
+    var onPick: ((String) -> Void)?
+    private var rows: [String] = [], at = 0
+    private static let tall: CGFloat = 26
+
+    override var isFlipped: Bool { true }
+    init() { super.init(frame: .zero); isHidden = true; wantsLayer = true; layer?.zPosition = 20; setAccessibilityRole(.list); setAccessibilityLabel("Notes to link to") }
+    required init?(coder: NSCoder) { fatalError() }
+
+    var current: String? { rows.indices.contains(at) ? rows[at] : nil }
+    func show(_ r: [String]) { if r != rows || isHidden { at = 0 }; rows = r; isHidden = false; needsDisplay = true }
+    func hide() { isHidden = true; rows = [] }
+    func move(_ by: Int) { at = (at + by + rows.count) % rows.count; needsDisplay = true; NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [.announcement: rows[at]]) }
+
+    func stand(below r: CGRect, in see: CGRect) {
+        let w = min(420, (rows.map { $0.ink(Ink.body, Face.plain(13)).size().width }.max() ?? 100) + 56), h = CGFloat(rows.count) * Picks.tall + 12
+        let y = r.maxY + 6 + h > see.maxY ? r.minY - 6 - h : r.maxY + 6
+        frame = CGRect(x: min(r.minX - 12, see.maxX - w - 12).rounded(), y: y.rounded(), width: w.rounded(.up), height: h)
+    }
+
+    override func draw(_ dirty: NSRect) {
+        Ink.field.setFill(); bounds.fill()
+        Ink.edge.setStroke(); NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
+        for (i, t) in rows.enumerated() {
+            let y = 6 + CGFloat(i) * Picks.tall
+            if i == at { Ink.line.setFill(); CGRect(x: 1, y: y, width: bounds.width - 2, height: Picks.tall).fill() }
+            Icon.chain.draw(in: CGRect(x: 12, y: y + 7, width: 13, height: 13), i == at ? .wet : .dry)
+            t.ink(i == at ? Ink.white : Ink.dim, Face.plain(13)).draw(with: CGRect(x: 34, y: y + 5, width: bounds.width - 46, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+    }
+
+    override func mouseDown(with e: NSEvent) { let i = Int((convert(e.locationInWindow, from: nil).y - 6) / Picks.tall); if rows.indices.contains(i) { onPick?(rows[i]) } }
 }

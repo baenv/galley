@@ -6,6 +6,11 @@ final class Shelf {
     struct Title: Decodable { let id: UInt32, title: String, spoken: Bool }
     struct Hit: Decodable { let id: UInt32, title: String, snippet: String, marks: [Int] }
     struct Near: Decodable, Equatable { let id: UInt32, title: String, why: String }
+    /// What a request asks for, and the notes it is about.
+    struct Wish: Decodable { struct Note: Decodable { let id: UInt32, title: String }; var kind = "other", about = "", notes: [Note] = [] }
+    /// Two notes that say the same: `less` stands in `more`, as a whole or by so many hundredths.
+    struct Twin: Decodable { let more: UInt32, less: UInt32, kind: String, share: Int }
+    struct Whole: Decodable { var text = "", left = 0 }
     struct Kin: Decodable, Equatable { var links: [Near] = [], back: [Near] = [], related: [Near] = [] }
 
     private var jobs: [() -> Void] = []
@@ -46,6 +51,17 @@ final class Shelf {
     }
 
     func kin(_ id: UInt32, then: @escaping (Kin) -> Void) { run { [self] in answer(galley_shelf_kin(shelf, id), Kin(), then) } }
+
+    func wish(_ ask: String, now: UInt32, then: @escaping (Wish) -> Void) { run { [self] in answer(Data(ask.utf8).bytes { galley_shelf_wish(shelf, $0, $1, now) }, Wish(), then) } }
+    func twins(then: @escaping ([Twin]) -> Void) { run { [self] in answer(galley_shelf_twins(shelf), [Twin](), then) } }
+
+    /// One text made of several notes, under a title or none.
+    func merge(_ title: String, _ ids: [UInt32], then: @escaping (Whole) -> Void) {
+        run { [self] in
+            let list = ids.withUnsafeBufferPointer { Data(buffer: $0) }
+            answer(Data(title.utf8).bytes { t, tn in list.bytes { galley_shelf_merge(shelf, t, tn, $0, $1) } }, Whole(), then)
+        }
+    }
 
     private func answer<T: Decodable>(_ n: UInt64, _ none: T, _ then: @escaping (T) -> Void) {
         var d = Data(count: Int(n))

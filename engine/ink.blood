@@ -1,9 +1,10 @@
 /// What ends up on paper. All places are in TeX points; y runs up from a line's baseline.
 namespace galley
 
-/// A glyph. For the SYSTEM face `glyph` is a code point.
+/// A glyph. For the SYSTEM face `glyph` is a code point. It stands for `len` bytes from `at` on in a piece,
+/// counted from 1 on from the first piece of its line; 0 when no letter of the note made it.
 @derive(Copy)
-pub struct Ink { glyph: u32, face: u8, tone: u8 = 0, size: f32, x: f32, y: f32 = 0.0 }
+pub struct Ink { glyph: u32, face: u8, tone: u8 = 0, len: u8 = 0, size: f32, x: f32, y: f32 = 0.0, piece: u32 = 0, at: u32 = 0 }
 
 /// A filled box, from its lower left corner.
 @derive(Copy)
@@ -13,9 +14,9 @@ pub struct Bar { x: f32, y: f32, w: f32, h: f32, tone: u8 = 0 }
 @derive(Copy)
 pub struct Zone { x: f32, y: f32, w: f32, h: f32, link: u32 }
 
-/// An image, by its piece's place within the block.
+/// An image, by its piece, counted as for ink.
 @derive(Copy)
-pub struct Picture { x: f32, y: f32, w: f32, h: f32, from: u32, to: u32 }
+pub struct Picture { x: f32, y: f32, w: f32, h: f32, piece: u32 }
 
 /// Tones, which the app gives their colours.
 pub const BLACK: u8 = 0
@@ -24,6 +25,9 @@ pub const LINKED: u8 = 2
 pub const AUTO: u8 = 3
 pub const MISSING: u8 = 4
 pub const WRONG: u8 = 5
+/// Source shown because the caret is in it, and the marks beside it.
+pub const SOURCE: u8 = 6
+pub const MARKS: u8 = 7
 
 /// One line of set type: what is on it, and how far it reaches above and below its baseline.
 @derive(Copy)
@@ -31,6 +35,7 @@ pub struct Line {
     height: f32 = 0.0, depth: f32 = 0.0
     inks: u32 = 0, ink_count: u32 = 0
     bars: u32 = 0, bar_count: u32 = 0
+    pictures: u32 = 0, picture_count: u32 = 0
     zones: u32 = 0, zone_count: u32 = 0
     /// Footnotes this line calls for.
     feet: u32 = 0, foot_count: u32 = 0

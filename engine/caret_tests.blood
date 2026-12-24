@@ -1,0 +1,144 @@
+namespace galley
+
+/// Every glyph of a set note is the letter of the source it says it is, and every place in the source has a
+/// line to be on. Answers what went wrong, or nothing.
+priv fn Desk.astray(mut d: Desk, t: [u8], caret: u64) -> str {
+    let _ = d.show(0, t, caret, true)
+    for f in d.fonts {
+        for p in d.book.pages {
+            for l in p.lines {
+                if l.root.first == NOWHERE { continue }
+                let s = d.book.slabs[l.slab.to_u64()]
+                let line = s.lines[l.line.to_u64()]
+                for i in line.inks.to_u64()..(line.inks + line.ink_count).to_u64() {
+                    let a = s.inks[i]
+                    if a.piece == 0 { continue }
+                    let q = d.note.pieces[(l.root.first + a.piece - 1).to_u64()]
+                    if !(q.op is .Text) { continue }
+                    let .Some(u) = d.note.under(l.root, a) else { return "caret $caret: a letter of no place, glyph ${a.glyph}, tone ${a.tone}" }
+                    if u.1 > t.len() || u.1 <= u.0 { return "caret $caret: place ${u.0} to ${u.1}" }
+                    let c = char_at(t, u.0)
+                    if c.len != u.1 - u.0 || c.cp == '\'' || c.cp == '"' || c.cp == '&' || a.face == SYSTEM || a.face == MATH { continue }
+                    if f.faces[a.face.to_u64()].glyph(c.cp).to_u32() != a.glyph { return "caret $caret: byte ${u.0} is ${c.cp}, but glyph ${a.glyph} of face ${a.face} stands for it" }
+                }
+            }
+        }
+        if caret == NONE { continue }
+        let .Some(at) = d.book.caret(f, d.note, t, caret) else { return "caret $caret has no place" }
+        if at.x < LEFT - 30.0 || at.x > LEFT + WIDTH + 40.0 { return "caret $caret at x ${at.x}" }
+        // A click where the caret is means the place it is at, or one that looks the same.
+        let back = d.book.hit(f, d.note, t, at.page, at.x, (at.top + at.bottom) / 2.0)
+        let .Some(again) = d.book.caret(f, d.note, t, back) else { return "caret $caret, back at $back, has no place" }
+        if back < caret && is_blank(t, back, caret) { continue }
+        if (again.x - at.x).abs() > 4.0 && (again.line == at.line || (again.top - at.top).abs() > 20.0) { return "caret $caret at ${at.x} on line ${at.line}, back at $back at ${again.x} on line ${again.line}" }
+    }
+    ""
+}
+
+test "every letter knows its place, wherever the caret is" {
+    provide { std.sys.Host } {
+        let d = test_desk()?
+        d.know("7\t1\tFourier Series\n")
+        let notes = [
+            "# On *Light*\n\nIt is **bold *both* on**\nnow, efficient \"quotes\" and dashes -- yes. See [a](http://b.c \"t\") and `x_1` or ``a `b` ``.\n",
+            "a\\*b &amp; x \\[y\\] <http://a.org> https://b.org ![pic](a.png) then ![](none.png) end\n",
+            "- one\n- two\n  1. in $$x^2 = 1$$ it\n  2. so\n\n  more\n- [ ] task\n- \n> quote\n> more\n\n---\n\ntext  \nhard\n",
+            "Take $$a+b$$ and\n$$$$\n\\frac{1}{2}\n$$$$\nafter[^1] it. A fourier series, [[Lost|gone]] and [[Fourier Series]].\n\n[^1]: The *note*.\n",
+            "|a|b *c*|\n|---|:-:|\n|1|$$|x|$$ `y`|\n\n```py\nif x:\n\ty = 1\n\n    z\n```\n\n    indented\n    code\n",
+            "---\ntitle: T\nauthor: A\n---\n\n## A ##\n\n<!-- no -->\n\n### \n\nTiếng Việt có dấu: *ưỡn ẹo* ấy.\n\n\n\nend ~~gone~~ \n\n"
+        ]
+        d.image("a.png", 40.0, 30.0)
+        for s in notes {
+            let t = std.bytes.of_str(s)
+            assert d.astray(t, NONE) == ""
+            for at in 0..t.len() + 1 {
+                if at < t.len() && (t[at] & 0xC0) == 0x80 { continue }
+                assert d.astray(t, at) == ""
+            }
+        }
+    }
+}
+
+test "the caret walks down and up a page" {
+    provide { std.sys.Host } {
+        let d = test_desk()?
+        let t = b"# Title\n\nFirst line\nsecond line\n\n- item\n\nlast"
+        let _ = d.show(0, t, 12, true)
+        for f in d.fonts {
+            let at: u64 = 11
+            let seen = std.bytes.Bytes.new()
+            for _ in 0..4 { at = d.book.step(f, d.note, t, at, true, LEFT + 1000.0); seen.push_str("$at ") }
+            assert (seen.to_str() ?? "") == "31 32 39 40 "
+            at = 45
+            for _ in 0..7 { at = d.book.step(f, d.note, t, at, false, 0.0) }
+            assert at == 2
+            assert d.book.edge(d.note, t, 25, false) == 20 && d.book.edge(d.note, t, 22, true) == 31
+            assert d.book.patches(f, d.note, 11, 31).len() == 2
+        }
+    }
+}
+
+/// How far down each Return takes the caret, and how far aside, with `after` below it all the while.
+priv fn Desk.returns(mut d: Desk, before: str, times: u64, after: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let last: Option<Spot> = .None
+    let typed = std.bytes.Bytes.new()
+    typed.push_str(before)
+    for i in 0..times + 1 {
+        if i > 0 { typed.push_byte('\n') }
+        let t = std.bytes.Bytes.new()
+        t.push_bytes(typed.view_of())
+        t.push_str(after)
+        let _ = d.show(0, t.view_of(), typed.len(), true)
+        for f in d.fonts {
+            let .Some(at) = d.book.caret(f, d.note, t.view_of(), typed.len()) else { return "no caret" }
+            if last is .Some(v) { out.push_str("${((at.top - v.top) * 10.0 + 0.5).to_u64()}${if (at.x - LEFT).abs() < 0.01 { "" } else { "!" }} ") }
+            last = .Some(at)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+test "Return goes down one line, to the left edge" {
+    provide { std.sys.Host } {
+        let d = test_desk()?
+        assert d.returns("Some words", 4, "") == "136 136 136 136 "
+        assert d.returns("Some words", 4, "\n\nThe next paragraph") == "136 136 136 136 "
+        assert d.returns("", 3, "") == "136 136 136 "
+        assert d.returns("- item", 3, "") == "136 136 136 "
+        assert d.returns("This line is a good deal longer than sixty letters and has no stop", 2, "and") == "136 136 "
+    }
+}
+
+test "an empty line changes nothing when the caret comes to it" {
+    provide { std.sys.Host } {
+        let d = test_desk()?
+        let t = b"One\n\n\nTwo\n\n## Three\n\n- four\n\nfive"
+        let _ = d.show(0, t, 1, true)
+        for f in d.fonts {
+            let there = (d.book.caret(f, d.note, t, t.len()) ?? Spot { page: 9, line: 0, x: 0.0, top: 0.0, bottom: 0.0 }).top
+            assert there > 0.0
+            for at in [4u64, 5, 9, 11, 21, 23, 29, 30] {
+                let _ = d.show(0, t, at, true)
+                let now = (d.book.caret(f, d.note, t, t.len()) ?? Spot { page: 9, line: 0, x: 0.0, top: 0.0, bottom: 0.0 }).top
+                assert (now - there).abs() < 0.01
+            }
+        }
+    }
+}
+
+test "a letter goes where the caret waited for it" {
+    provide { std.sys.Host } {
+        let d = test_desk()?
+        for s in ["", "\n\n", "# Top\n", "# Top\n\n", "a\n\n## Head\n", "a\n", "a\n\n", "a\n\n\n\n", "- a\n\n", "1. a\n2. b\n\n\n", "- ", "- a\n- ", "```\nx\n```\n", "```\nx\n```\n\n", "$$$$\nx\n$$$$\n\n", "a\n\n$$$$x$$$$\n\n", "> a\n\n", "|a|b|\n|-|-|\n|1|2|\n\n", "a\n\n---\n\n"] {
+            let at: Vec<Spot> = []
+            for t in ["$s", "${s}x"] {
+                let _ = d.show(0, std.bytes.of_str(t), t.len(), true)
+                for f in d.fonts { if d.book.caret(f, d.note, std.bytes.of_str(t), t.len()) is .Some(v) { at.push(v) } }
+            }
+            assert at.len() == 2
+            let told = if (at[0].top - at[1].top).abs() < 0.01 && at[0].x < at[1].x { "" } else { "$s: ${at[0].x} ${at[0].top}, then ${at[1].x} ${at[1].top}" }
+            assert told == ""
+        }
+    }
+}

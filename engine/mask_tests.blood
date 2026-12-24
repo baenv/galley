@@ -5,7 +5,7 @@ priv fn finds(s: str) -> str {
     let out = ""
     assert m.text.len() == s.len()
     for f in m.finds {
-        out.push(match f.kind { .Math => "m", .Display => "d", .Wiki => "w", .Foot => "f" })
+        out.push(match f.kind { .Math => "m", .Display => "d", .Wiki => "w", .Foot => "f", .Plain => "p" })
         out.push("(${s[f.a..f.b]})")
     }
     out

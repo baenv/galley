@@ -24,8 +24,27 @@ final class Desk {
         guard galley_desk_ready(desk) == 1 else { return nil }
     }
 
-    /// Sets a note and answers how many pages it has.
+    /// Sets a note as it is printed, and answers how many pages it has.
     func set(_ id: UInt32, _ text: String) -> Int { Int(Data(text.utf8).bytes { galley_desk_set(desk, id, $0, $1) }) }
+    /// Sets a note as it is worked on. Marks show only where the caret is.
+    func show(_ id: UInt32, _ text: Data, caret: Int?) -> Int { Int(text.bytes { galley_desk_show(desk, id, $0, $1, UInt64(caret ?? 0xFFFF_FFFF)) }) }
+
+    /// Where a byte of the note is on its pages, in TeX points.
+    struct Spot: Equatable { let page: Int, x: CGFloat, top: CGFloat, bottom: CGFloat }
+    func caret(_ at: Int) -> Spot? {
+        let d = take(galley_desk_caret(desk, UInt64(at)))
+        return d.count < 16 ? nil : d.withUnsafeBytes { p in Spot(page: Int(p.loadUnaligned(as: UInt32.self)), x: Desk.float(p, 4), top: Desk.float(p, 8), bottom: Desk.float(p, 12)) }
+    }
+    func patches(_ from: Int, _ to: Int) -> [(page: Int, box: CGRect)] {
+        let d = take(galley_desk_patches(desk, UInt64(from), UInt64(to)))
+        return d.withUnsafeBytes { p in stride(from: 0, to: d.count - 19, by: 20).map { (Int(p.loadUnaligned(fromByteOffset: $0, as: UInt32.self)), CGRect(x: Desk.float(p, $0 + 4), y: Desk.float(p, $0 + 8), width: Desk.float(p, $0 + 12), height: Desk.float(p, $0 + 16))) } }
+    }
+    private static func float(_ p: UnsafeRawBufferPointer, _ at: Int) -> CGFloat { CGFloat(p.loadUnaligned(fromByteOffset: at, as: Float.self)) }
+    func hit(_ page: Int, _ at: CGPoint) -> Int { Int(galley_desk_hit(desk, UInt64(page), Float(at.x), Float(at.y))) }
+    func step(_ at: Int, down: Bool, x: CGFloat) -> Int { Int(galley_desk_step(desk, UInt64(at), down ? 1 : 0, Float(x))) }
+    func edge(_ at: Int, end: Bool) -> Int { Int(galley_desk_edge(desk, UInt64(at), end ? 1 : 0)) }
+    func snap(_ at: Int) -> Int { Int(galley_desk_snap(desk, UInt64(at))) }
+    func extent(_ page: Int) -> (top: CGFloat, bottom: CGFloat) { let e = galley_desk_extent(desk, UInt64(page)); return (CGFloat(Float(bitPattern: UInt32(truncatingIfNeeded: e))), CGFloat(Float(bitPattern: UInt32(e >> 32)))) }
     func image(_ name: String, _ size: CGSize) { Data(name.utf8).bytes { galley_desk_image(desk, $0, $1, Float(size.width), Float(size.height)) } }
     func know(_ titles: String) { Data(titles.utf8).bytes { galley_desk_know(desk, $0, $1) } }
     func stamp(_ page: Int) -> UInt64 { galley_desk_stamp(desk, UInt64(page)) }

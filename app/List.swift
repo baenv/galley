@@ -169,10 +169,13 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
 final class Box: NSTextField, NSTextFieldDelegate {
     var onWords: ((String) -> Void)?
     var onDown: (() -> Void)?
-    private let hint: String
+    /// For a box that sends its words: Return, and Escape once it is empty.
+    var onEnter: (() -> Void)?, onLeave: (() -> Void)?
+    var busy = false { didSet { needsDisplay = true } }
+    private let hint: String, icon: Icon
 
-    init(_ holder: String, hint: String) {
-        self.hint = hint
+    init(_ holder: String, hint: String, icon: Icon = .lens) {
+        (self.hint, self.icon) = (hint, icon)
         super.init(frame: .zero)
         isBezeled = false; isBordered = false; drawsBackground = false; focusRingType = .none
         font = Face.plain(13); textColor = Ink.white
@@ -193,7 +196,7 @@ final class Box: NSTextField, NSTextFieldDelegate {
         Ink.field.setFill(); bounds.fill()
         (currentEditor() == nil ? Ink.edge : Ink.dim).setStroke()
         NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
-        Icon.lens.draw(in: CGRect(x: 9, y: (bounds.height - 13) / 2, width: 13, height: 13), currentEditor() == nil && stringValue.isEmpty ? .dry : .wet)
+        icon.draw(in: CGRect(x: 9, y: (bounds.height - 13) / 2, width: 13, height: 13), !busy && currentEditor() == nil && stringValue.isEmpty ? .dry : .wet)
         let t = (stringValue.isEmpty ? hint : "esc").ink(Ink.faint, Face.plain(11))
         t.draw(at: CGPoint(x: bounds.width - t.size().width - 9, y: (bounds.height - t.size().height) / 2))
         super.draw(dirty)
@@ -205,7 +208,8 @@ final class Box: NSTextField, NSTextFieldDelegate {
     func clear() { stringValue = ""; needsDisplay = true; onWords?("") }
 
     func control(_ c: NSControl, textView: NSTextView, doCommandBy s: Selector) -> Bool {
-        if s == #selector(cancelOperation(_:)) { clear(); window?.makeFirstResponder(nil); return true }
+        if s == #selector(cancelOperation(_:)) { clear(); if let onLeave { onLeave() } else { window?.makeFirstResponder(nil) }; return true }
+        if let onEnter { if s == #selector(insertNewline(_:)) { onEnter(); return true }; return false }
         if s == #selector(moveDown(_:)) || s == #selector(insertNewline(_:)) { onDown?(); return true }
         return false
     }

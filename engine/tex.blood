@@ -137,8 +137,13 @@ priv fn Writer.pieces(mut w: Writer, f: Fonts, n: Note, first: u64, to: u64, ins
                 tex_text(mut w.out, s, code, code || address, fresh)
             }
             .Math => tex_math(mut w.out, text[p.from..p.to], false),
+            .Mark => {}
             .Display => tex_math(mut w.out, text[p.from..p.to], true),
-            .Break => w.out.push_str("\\\\\n"),
+            .Break => {
+                w.out.push_str("\\\\\n")
+                // LaTeX would take a bracket or a star here as part of its command.
+                if i + 1 < to && n.pieces[i + 1].to > n.pieces[i + 1].from && (text[n.pieces[i + 1].from] == '[' || text[n.pieces[i + 1].from] == '*') { w.out.push_str("{}") }
+            }
             .Foot => {
                 if !w.told.insert(p.from) || inside {
                     w.out.push_str("\\protect\\footnotemark[${p.from}]")
@@ -188,6 +193,7 @@ pub fn Note.latex(n: Note, f: Fonts) -> str {
     }
     for p in n.pieces { if p.op is .Image { image = true }; if (p.style & STRUCK) != 0 { struck = true } }
     w.out.push_str("\\documentclass[11pt,a4paper]{article}\n\\usepackage{iftex}\n\\ifPDFTeX\n  \\usepackage[T1]{fontenc}\n  \\usepackage{lmodern}\n\\else\n  \\usepackage{fontspec}\n\\fi\n\\usepackage{amsmath,amssymb}\n")
+    w.out.push_str("% An empty line parts paragraphs, and nothing is indented.\n\\usepackage[skip=\\baselineskip]{parskip}\n")
     if table { w.out.push_str("\\usepackage{array,booktabs}\n") }
     if long { w.out.push_str("\\usepackage{longtable}\n") }
     if image { w.out.push_str("\\usepackage{graphicx}\n") }
@@ -211,7 +217,7 @@ pub fn Note.latex(n: Note, f: Fonts) -> str {
     else if n.title.len() > 0 {
         w.out.push_str("{\\centering\\LARGE ")
         if own { w.pieces(f, n, n.blocks[0].first, n.blocks[0].first + n.blocks[0].count, false) } else { tex_text(mut w.out, std.bytes.of_str(n.title), false, false, true) }
-        w.out.push_str("\\par}\\vspace{1.5em}\n\n")
+        w.out.push_str("\\par}\\vspace{0.5em}\n\n")
     }
     let i: u64 = 0
     let depth: u64 = 0
@@ -261,7 +267,7 @@ pub fn Note.latex(n: Note, f: Fonts) -> str {
                     for o in lists { if o { depth += 1 } }
                     w.out.push_str("\\setcounter{enum${roman(depth, false)}}{${if b.number > 0 { b.number - 1 } else { 0 }}}\n")
                 }
-                if b.tight { w.out.push_str("\\tightlist\n") }
+                if b.tight { w.out.push_str("\\tightlist\n") } else if lists.len() > 1 { w.out.push_str("\\setlength{\\parskip}{\\baselineskip}\n") }
             }
             .CloseList => {
                 let ordered = lists.pop() ?? false
@@ -271,7 +277,12 @@ pub fn Note.latex(n: Note, f: Fonts) -> str {
             .Item => w.out.push_str(match b.level { 1 => "\\item[$$\\square$$] ", 2 => "\\item[$$\\boxtimes$$] ", _ => "\\item " }),
             .CloseItem => { w.trim_end() }
             .Table => { w.table(f, n, i); i += b.count }
-            .Cell => {}
+            // Only a note with a caret in it has these.
+            .Cell | .Raw | .Blank => {}
+            .Gap => {
+                if b.level == 0 { i += 1; continue }
+                w.out.push_str("\\vspace{\\baselineskip}\n\n")
+            }
             .Foot => break
         }
         after_text = text

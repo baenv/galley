@@ -1,0 +1,243 @@
+/// The caret on the page: where a place in the source is shown, and which place a point on the page means.
+namespace galley
+
+/// A letter, or a whole formula, of a line: the source it stands for and where it is. Places are from the page's corner.
+@derive(Copy)
+priv struct Stop { from: u64, to: u64, x: f32, end: f32, y: f32, size: f32, gap: f32 }
+
+/// The caret's place: a line of a page, how far along, and from where to where it reaches.
+@derive(Copy)
+pub struct Spot { page: u64, line: u64, x: f32, top: f32, bottom: f32 }
+
+/// A box around marked text.
+@derive(Copy)
+pub struct Patch { page: u64, x: f32, y: f32, w: f32, h: f32 }
+
+/// The source an ink stands for; none when the note's letters did not make it.
+pub fn Note.under(n: Note, r: Root, a: Ink) -> Option<(u64, u64)> {
+    if a.piece == 0 || r.first == NOWHERE { return .None }
+    let p = n.pieces[(r.first + a.piece - 1).to_u64()]
+    if p.op is .Text {
+        if a.len == 0 { return .None }
+        let at = p.from + (r.shift + a.at).to_u64()
+        let from = n.place(at)
+        if from == NONE { return .None }
+        return .Some((from, n.place(at + a.len.to_u64() - 1) + 1))
+    }
+    if p.src.to_u64() == NONE { return .None }
+    .Some((p.src.to_u64(), p.end.to_u64()))
+}
+
+/// The first and the last place in the source that a line shows; NONE when it shows none.
+priv fn Book.span(b: Book, n: Note, l: Placed) -> (u64, u64) {
+    let (from, to) = (NONE, 0u64)
+    if l.root.pos != NOWHERE { from = l.root.pos.to_u64(); to = from }
+    if l.root.first == NOWHERE { return (from, to) }
+    let s = b.slabs[l.slab.to_u64()]
+    let line = s.lines[l.line.to_u64()]
+    let (first, last) = (line.inks.to_u64(), (line.inks + line.ink_count).to_u64())
+    for i in first..last { if n.under(l.root, s.inks[i]) is .Some(u) { from = std.num.min(from, u.0); to = std.num.max(to, u.1); break } }
+    let i = last
+    while i > first { i -= 1; if n.under(l.root, s.inks[i]) is .Some(u) { from = std.num.min(from, u.0); to = std.num.max(to, u.1); break } }
+    for i in line.pictures.to_u64()..(line.pictures + line.picture_count).to_u64() {
+        let p = n.pieces[(l.root.first + s.pictures[i].piece - 1).to_u64()]
+        if p.src.to_u64() != NONE { from = std.num.min(from, p.src.to_u64()); to = std.num.max(to, p.end.to_u64()) }
+    }
+    (from, to)
+}
+
+priv fn Book.stops(b: Book, f: Fonts, n: Note, l: Placed) -> Vec<Stop> {
+    let out: Vec<Stop> = []
+    if l.root.first == NOWHERE { return out }
+    let s = b.slabs[l.slab.to_u64()]
+    let line = s.lines[l.line.to_u64()]
+    for i in line.inks.to_u64()..(line.inks + line.ink_count).to_u64() {
+        let a = s.inks[i]
+        if n.under(l.root, a) is .Some(u) {
+            let x = LEFT + l.x + a.x
+            let wide = if a.face == SYSTEM { a.size } else { f.faces[a.face.to_u64()].width(a.glyph.to_u16()) * a.size }
+            let k = out.len()
+            if k > 0 && out[k - 1].from == u.0 && out[k - 1].to == u.1 {
+                out[k - 1].x = std.num.min(out[k - 1].x, x)
+                out[k - 1].end = std.num.max(out[k - 1].end, x + wide)
+                out[k - 1].size = std.num.max(out[k - 1].size, a.size)
+            }
+            else { out.push(Stop { from: u.0, to: u.1, x, end: x + wide, y: a.y, size: a.size, gap: a.size * (if a.face == MONO { 0.525 } else { 0.333 }) }) }
+        }
+    }
+    for i in line.pictures.to_u64()..(line.pictures + line.picture_count).to_u64() {
+        let q = s.pictures[i]
+        let p = n.pieces[(l.root.first + q.piece - 1).to_u64()]
+        if p.src.to_u64() != NONE { out.push(Stop { from: p.src.to_u64(), to: p.end.to_u64(), x: LEFT + l.x + q.x, end: LEFT + l.x + q.x + q.w, y: q.y, size: 10.95, gap: 3.65 }) }
+    }
+    out
+}
+
+/// The line that shows a place in the source, and whether the place comes before all the line shows.
+priv fn Book.line_of(b: Book, n: Note, s: [u8], at: u64) -> Option<(u64, u64, bool)> {
+    let best: Option<(u64, u64, u64, u64)> = .None
+    let next: Option<(u64, u64, u64)> = .None
+    for g in 0..b.pages.len() {
+        for i in 0..b.pages[g].lines.len() {
+            let (from, to) = b.span(n, b.pages[g].lines[i])
+            if from == NONE { continue }
+            if from <= at { if best is .Some(v) && v.2 >= from {} else { best = .Some((g, i, from, to)) } }
+            else if next is .Some(v) && v.2 <= from {} else { next = .Some((g, i, from)) }
+        }
+    }
+    if best is .Some(v) && v.3 >= at { return .Some((v.0, v.1, false)) }
+    // A bullet or a quote's sign is not shown as text: the caret waits at the text it leads to.
+    if next is .Some(v) && v.2 <= line_end(s, at) { return .Some((v.0, v.1, true)) }
+    if best is .Some(v) { return .Some((v.0, v.1, false)) }
+    if next is .Some(v) { return .Some((v.0, v.1, true)) }
+    .None
+}
+
+/// Where a place in the source is on the pages.
+pub fn Book.caret(b: Book, f: Fonts, n: Note, s: [u8], at: u64) -> Option<Spot> {
+    let .Some(found) = b.line_of(n, s, at) else { return .None }
+    let l = b.pages[found.0].lines[found.1]
+    let stops = b.stops(f, n, l)
+    let code = l.root.pos != NOWHERE && l.root.first != NOWHERE
+    let x = LEFT + l.x
+    let (y, size): (f32, f32) = (0.0, if code { 10.0 } else { 10.95 })
+    let near: Option<Stop> = .None
+    if stops.len() == 0 || code && at < stops[0].from && !found.2 {
+        if at > l.root.pos.to_u64() { x += gaps(s, l.root.pos.to_u64(), at) * size * (if code { 0.525 } else { 0.333 }) }
+    }
+    else {
+        for q in stops {
+            if q.from <= at && at < q.to { x = q.x + (q.end - q.x) * (at - q.from).to_f32() / (q.to - q.from).to_f32(); near = .Some(q); break }
+            if q.to <= at && !(near is .Some(o) && o.to >= q.to) { near = .Some(q); x = q.end }
+        }
+        if near is .Some(q) {
+            if q.to < at {
+                x += gaps(s, q.to, at) * q.gap
+                for o in stops { if o.from > at && o.y == q.y && o.x > q.x { x = std.num.min(x, o.x) } }
+            }
+        }
+        else { near = .Some(stops[0]); x = stops[0].x }
+        if near is .Some(q) { y = q.y; size = q.size }
+    }
+    .Some(Spot { page: found.0, line: found.1, x, top: l.y - y - 0.8 * size, bottom: l.y - y + 0.26 * size })
+}
+
+/// How many spaces stand right before `to`, no further back than `from`.
+priv fn gaps(s: [u8], from: u64, to: u64) -> f32 {
+    let i = to
+    let k: f32 = 0.0
+    while i > from && (s[i - 1] == ' ' || s[i - 1] == '\t') { i -= 1; k += if s[i] == '\t' { 4.0 } else { 1.0 } }
+    k
+}
+
+/// The place in the source nearest to a point on a line.
+priv fn Book.along(b: Book, f: Fonts, n: Note, s: [u8], l: Placed, x: f32, y: f32) -> u64 {
+    let near: Option<Stop> = .None
+    let best: f32 = 0.0
+    for q in b.stops(f, n, l) {
+        let base = l.y - q.y
+        let off = if y < base - 9.0 { base - 9.0 - y } else if y > base + 4.0 { y - base - 4.0 } else { 0.0 }
+        let far = off * 1000.0 + if x < q.x { q.x - x } else if x > q.end { x - q.end } else { 0.0 }
+        if near is .None || far < best { near = .Some(q); best = far }
+    }
+    let .Some(q) = near else { return if l.root.pos != NOWHERE { l.root.pos.to_u64() } else { 0 } }
+    // The empty start of a line of code.
+    let (pos, left) = (l.root.pos.to_u64(), LEFT + l.x)
+    if l.root.pos != NOWHERE && x < q.x && q.x > left && pos < q.from {
+        let part = std.num.max((x - left) / (q.x - left), 0.0)
+        return pos + ((q.from - pos).to_f32() * part + 0.5).to_u64()
+    }
+    let (at, close): (u64, f32) = (q.from, 1.0e9)
+    for k in q.from..q.to + 1 {
+        if k < s.len() && k > q.from && k < q.to && (s[k] & 0xC0) == 0x80 { continue }
+        let far = (q.x + (q.end - q.x) * (k - q.from).to_f32() / (q.to - q.from).to_f32() - x).abs()
+        if far < close - 0.001 { at = k; close = far }
+    }
+    at
+}
+
+/// The place in the source that a point on a page means.
+pub fn Book.hit(b: Book, f: Fonts, n: Note, s: [u8], page: u64, x: f32, y: f32) -> u64 {
+    if page >= b.pages.len() { return s.len() }
+    let near: Option<Placed> = .None
+    let best: f32 = 0.0
+    for l in b.pages[page].lines {
+        if b.span(n, l).0 == NONE { continue }
+        let far = if y < l.y - l.height { l.y - l.height - y } else if y > l.y + l.depth { y - l.y - l.depth } else { 0.0 }
+        if near is .None || far < best { near = .Some(l); best = far }
+    }
+    let .Some(l) = near else { return if page + 1 >= b.pages.len() { s.len() } else { 0 } }
+    // Below the last line there is only the end.
+    if page + 1 == b.pages.len() && y > l.y + l.depth + 14.0 { return s.len() }
+    b.along(f, n, s, l, x, y)
+}
+
+/// The place a line further down or up from `at`, nearest to `x`.
+pub fn Book.step(b: Book, f: Fonts, n: Note, s: [u8], at: u64, down: bool, x: f32) -> u64 {
+    let .Some(c) = b.caret(f, n, s, at) else { return at }
+    let y = b.pages[c.page].lines[c.line].y
+    let (g, i) = (c.page, c.line)
+    loop {
+        if down {
+            i += 1
+            if i >= b.pages[g].lines.len() { g += 1; i = 0; if g >= b.pages.len() { return s.len() }; if b.pages[g].lines.len() == 0 { return s.len() } }
+        }
+        else {
+            if i == 0 { if g == 0 { return 0 }; g -= 1; i = b.pages[g].lines.len(); if i == 0 { return 0 } }
+            i -= 1
+        }
+        let l = b.pages[g].lines[i]
+        if b.span(n, l).0 == NONE || g == c.page && (l.y - y).abs() < 1.0 { continue }
+        return b.along(f, n, s, l, x, l.y)
+    }
+}
+
+/// Where the shown line around `at` starts or ends in the source.
+pub fn Book.edge(b: Book, n: Note, s: [u8], at: u64, end: bool) -> u64 {
+    let .Some(found) = b.line_of(n, s, at) else { return at }
+    let (from, to) = b.span(n, b.pages[found.0].lines[found.1])
+    if end {
+        let stop = line_end(s, to)
+        // The rest of a line that goes on below is not this line's.
+        for g in b.pages { for l in g.lines { let v = b.span(n, l).0; if v != NONE && v >= to && v > from && v <= stop { return to } } }
+        return stop
+    }
+    // Marks that stand before the first letter belong to it.
+    let i = from
+    while i > 0 && (s[i - 1] == '*' || s[i - 1] == '_' || s[i - 1] == '`' || s[i - 1] == '[' || s[i - 1] == '~') { i -= 1 }
+    if i == 0 || s[i - 1] == '\n' || s[i - 1] == ' ' { i } else { from }
+}
+
+/// A place in a bullet or another sign that is not shown as text becomes the start of the text it leads to.
+pub fn Book.snap(b: Book, n: Note, s: [u8], at: u64) -> u64 {
+    if b.line_of(n, s, at) is .Some(v) && v.2 { return b.span(n, b.pages[v.0].lines[v.1]).0 }
+    at
+}
+
+/// Boxes around all the pages show of a part of the source.
+pub fn Book.patches(b: Book, f: Fonts, n: Note, from: u64, to: u64) -> Vec<Patch> {
+    let out: Vec<Patch> = []
+    for g in 0..b.pages.len() {
+        for l in b.pages[g].lines {
+            let (low, high) = b.span(n, l)
+            if low == NONE || low >= to || high <= from { continue }
+            let last: Option<Stop> = .None
+            for q in b.stops(f, n, l) {
+                if q.from >= to || q.to <= from { continue }
+                // Part of a ligature, or a whole formula.
+                let whole = (q.to - q.from).to_f32()
+                let x = if from > q.from { q.x + (q.end - q.x) * (from - q.from).to_f32() / whole } else { q.x }
+                let end = if to < q.to { q.x + (q.end - q.x) * (to - q.from).to_f32() / whole } else { q.end }
+                let k = out.len()
+                if last is .Some(o) && o.y == q.y && x - o.end < 40.0 { out[k - 1].w = std.num.max(end - out[k - 1].x, out[k - 1].w) }
+                else {
+                    let up = std.num.max(if q.y == 0.0 { l.height + 1.0 } else { 0.0 }, 9.6)
+                    let under = std.num.max(if q.y == 0.0 { l.depth + 1.0 } else { 0.0 }, 4.0)
+                    out.push(Patch { page: g, x, y: l.y - q.y - up, w: end - x, h: up + under })
+                }
+                last = .Some(q)
+            }
+        }
+    }
+    out
+}

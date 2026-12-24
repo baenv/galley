@@ -4,8 +4,10 @@ namespace galley
 
 priv struct Post { doc: u32, count: u32 }
 
-priv struct Doc {
+pub struct Doc {
     id: u32, title: str, text: str
+    /// The note as it was written.
+    source: str
     /// Its terms, each with how often it occurs; a term in the title counts four times.
     terms: Vec<(u32, u32)>, length: f32
     /// The titles its [[links]] name, and the notes it leads to: those, and titles in its text.
@@ -15,8 +17,8 @@ priv struct Doc {
 
 pub struct Shelf {
     docs: Vec<Doc>
-    priv place: Map<u32, u32>
-    priv terms: Map<str, u32>, priv words: Vec<str>, priv posts: Vec<Vec<Post>>
+    place: Map<u32, u32>
+    terms: Map<str, u32>, priv words: Vec<str>, priv posts: Vec<Vec<Post>>
     names: Names
     priv stale: bool = true
     priv total: f32 = 0.0
@@ -38,7 +40,7 @@ pub fn Shelf.new() -> Shelf { Shelf { docs: [], place: Map.new(), terms: Map.new
 const COMMON: str = "a about after all also an and any are as at be because been but by can could did do does each for from had has have how i if in into is it its just like may more most my no not of on one or our out over so some such than that the their them then there these they this those to two up us use was we were what when which while who will with would you your"
 
 /// A word as it is looked up: no accents, lower case, no plural.
-priv fn stem(word: str) -> str {
+fn stem(word: str) -> str {
     let n = word.len()
     if n > 4 && word.ends_with("ies") && !word.ends_with("eies") && !word.ends_with("aies") { return "${word[0..n - 3]}y" }
     if n > 3 && word.ends_with("s") && !word.ends_with("ss") && !word.ends_with("us") && !word.ends_with("is") { return word[0..n - 1].clone() }
@@ -46,7 +48,7 @@ priv fn stem(word: str) -> str {
 }
 
 /// Calls `each` with every word of a text and where it stands.
-priv fn each_word(t: [u8], each: (str, u64, u64) -> ()) {
+fn each_word(t: [u8], each: (str, u64, u64) -> ()) {
     let word = std.bytes.Bytes.new()
     let at: u64 = 0
     let from: u64 = 0
@@ -115,7 +117,7 @@ pub fn Shelf.put(mut s: Shelf, id: u32, file: str, source: [u8]) {
     for t in terms { s.posts[t.0.to_u64()].push(Post { doc: place, count: t.1 }) }
     let named: Vec<str> = []
     for l in n.links { if l.kind is .Written { named.push(std.text.from_utf8_slice(n.text.view_of()[l.from..l.to]) ?? "") } }
-    s.docs.push(Doc { id, title: title.clone(), text, terms, length, named, out: [], written: [] })
+    s.docs.push(Doc { id, title: title.clone(), text, source: std.text.from_utf8_lossy(source), terms, length, named, out: [], written: [] })
     s.place.insert(id, place)
     s.total += length
     s.stale = true

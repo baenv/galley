@@ -4,7 +4,11 @@
 namespace galley
 
 @derive(Copy, Eq)
-pub enum Find { Math, Display, Wiki, Foot }
+pub enum Find {
+    Math, Display, Wiki, Foot
+    /// Text that Markdown would read as something nobody meant.
+    Plain
+}
 
 /// Something found at `from..to`. `a..b` is what it says: the formula, the title or the footnote's name.
 @derive(Copy)
@@ -22,6 +26,8 @@ pub struct Masked {
     finds: Vec<Found>
     notes: Vec<NoteText>
     title: Slice, author: Slice, date: Slice
+    /// Where the front matter ends, or 0.
+    front: u64
 }
 
 /// The first byte of a blank, and the bytes that fill it. Neither is text a person types.
@@ -93,6 +99,7 @@ priv fn Masked.front(mut m: Masked, s: [u8]) -> u64 {
             m.author = author
             m.date = date
             m.wipe(0, end)
+            m.front = end
             return end
         }
         let colon = at
@@ -112,7 +119,7 @@ priv fn Masked.front(mut m: Masked, s: [u8]) -> u64 {
 pub fn mask(s: [u8]) -> Masked {
     let text = std.bytes.Bytes.with_capacity(s.len())
     text.push_bytes(s)
-    let m = Masked { text, finds: [], notes: [], title: Slice {}, author: Slice {}, date: Slice {} }
+    let m = Masked { text, finds: [], notes: [], title: Slice {}, author: Slice {}, date: Slice {}, front: 0 }
     // The two marker bytes mean nothing in a note.
     let cells = m.text.slice_mut(0, s.len())
     for i in 0..cells.len() { if cells[i] == HOLE || cells[i] == FILL { cells[i] = ' ' } }
@@ -142,6 +149,12 @@ pub fn mask(s: [u8]) -> Masked {
                 }
                 i = std.num.min(line, s.len())
                 fresh = i < s.len() && s[i] != '\n'
+                continue
+            }
+            // A lone "-" or "=" under a line of text is a list or a sum being started, not an underline.
+            if at < s.len() && (s[at] == '-' || s[at] == '=') && i > 0 && is_blank(s, at + 1, line_end(s, at)) && !is_blank(s, back(s, i - 1), i) && !in_list(s, i) {
+                m.hide(.Plain, at, at + 1, at, at + 1)
+                i = at + 1
                 continue
             }
             // "[^name]: text" runs to an empty line or to the next footnote.
@@ -229,4 +242,21 @@ pub fn mask(s: [u8]) -> Masked {
     }
     for g in gone { m.wipe(g.from, g.to) }
     m
+}
+
+/// Whether the lines right above the line at `at` hold a list's item.
+priv fn in_list(s: [u8], at: u64) -> bool {
+    let i = at
+    while i > 0 {
+        let line = back(s, i - 1)
+        if is_blank(s, line, i) { return false }
+        let k = line
+        while s[k] == ' ' || s[k] == '\t' || s[k] == '>' { k += 1 }
+        if (s[k] == '-' || s[k] == '*' || s[k] == '+') && is_gap(s[k + 1]) { return true }
+        let d = k
+        while s[k] >= '0' && s[k] <= '9' { k += 1 }
+        if k > d && (s[k] == '.' || s[k] == ')') { return true }
+        i = line
+    }
+    false
 }

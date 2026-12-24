@@ -9,13 +9,18 @@ pub struct Fonts { faces: Vec<Face>, math: MathFace, hyphens: Hyphens, sizes: Ma
 pub struct Type { face: u8 = ROMAN, size: f32 = 10.95, math: f32 = 10.95 }
 
 /// The long line before it is broken.
-pub struct Row { items: Vec<Item>, inks: Vec<Ink>, bars: Vec<Bar>, priv chars: Vec<u32>, priv heads: Vec<f32>, priv cuts: Vec<u8>, pictures: Vec<Picture>, factor: i64 = 1000 }
+pub struct Row { items: Vec<Item>, inks: Vec<Ink>, bars: Vec<Bar>, priv chars: Vec<u32>, priv heads: Vec<f32>, priv cuts: Vec<u8>, pictures: Vec<Picture>, factor: i64 = 1000
+    /// The piece being added, and which of its bytes each of `chars` stands for.
+    piece: u32 = 0, priv ats: Vec<(u32, u32)> }
 
-pub fn Row.new() -> Row { Row { items: [], inks: [], bars: [], chars: [], heads: [], cuts: [], pictures: [] } }
+pub fn Row.new() -> Row { Row { items: [], inks: [], bars: [], chars: [], heads: [], cuts: [], pictures: [], ats: [] } }
+
+/// Styles whose text is shown letter for letter.
+const PLAIN: u8 = 52
 
 /// The cut of a face for a style, in the size of the text around it.
 priv fn styled(t: Type, style: u8) -> u8 {
-    if (style & CODED) != 0 { return MONO }
+    if (style & (CODED | RAW)) != 0 { return MONO }
     let bold = (style & BOLDED) != 0
     let slant = (style & SLANTED) != 0
     if t.face == HEAD { return if slant { BOLD_ITALIC } else { HEAD } }
@@ -43,12 +48,14 @@ priv fn Row.shape(mut r: Row, f: Fonts, from: u64, to: u64, dash: bool, face: u8
     let before: u16 = 0
     for i in from..(if dash { to + 1 } else { to }) {
         let cp: u32 = if i < to { r.chars[i] } else { '-' }
+        let (at, stop): (u32, u32) = if i < to { r.ats[i] } else { (0, 0) }
+        let (piece, len) = (if i < to { r.piece } else { 0 }, (stop - at).to_u8())
         let g = fc.glyph(cp)
         if g == 0 {
             // Latin Modern Math holds many signs the text faces lack.
             let sign = f.faces[MATH.to_u64()].glyph(cp)
             if want_heads { r.heads.push(pen) }
-            r.inks.push(if sign != 0 { Ink { glyph: sign.to_u32(), face: MATH, tone, size, x: pen } } else { Ink { glyph: cp, face: SYSTEM, tone, size, x: pen } })
+            r.inks.push(if sign != 0 { Ink { glyph: sign.to_u32(), face: MATH, tone, size, x: pen, piece, at, len } } else { Ink { glyph: cp, face: SYSTEM, tone, size, x: pen, piece, at, len } })
             pen += if sign != 0 { f.faces[MATH.to_u64()].width(sign) * size } else { size }
             before = 0
             continue
@@ -58,6 +65,7 @@ priv fn Row.shape(mut r: Row, f: Fonts, from: u64, to: u64, dash: bool, face: u8
             if made != 0 {
                 let k = r.inks.len() - 1
                 r.inks[k].glyph = made.to_u32()
+                r.inks[k].len = (stop - r.inks[k].at).to_u8()
                 pen = r.inks[k].x + fc.width(made) * size
                 before = made
                 if want_heads { r.heads.push(0.0 - 1.0) }
@@ -66,7 +74,7 @@ priv fn Row.shape(mut r: Row, f: Fonts, from: u64, to: u64, dash: bool, face: u8
             pen += fc.kern(before, g) * size
         }
         if want_heads { r.heads.push(pen) }
-        r.inks.push(Ink { glyph: g.to_u32(), face, tone, size, x: pen })
+        r.inks.push(Ink { glyph: g.to_u32(), face, tone, size, x: pen, piece, at, len })
         pen += fc.width(g) * size
         before = g
     }
@@ -89,10 +97,10 @@ priv fn Row.word(mut r: Row, f: Fonts, face: u8, size: f32, tone: u8, style: u8,
         let dash = c == '-' || c == 0x2013 || c == 0x2014
         if dash { dashed = true }
         if i + 1 >= n || i == 0 { continue }
-        if (style & CODED) == 0 && dash && r.chars[i + 1] != '-' { marks.push(i + 1) }
+        if (style & PLAIN) == 0 && dash && r.chars[i + 1] != '-' { marks.push(i + 1) }
         else if breaks && n > 12 && is_joint(c) { marks.push(i + 1) }
     }
-    if fresh && !dashed && (style & CODED) == 0 && !breaks {
+    if fresh && !dashed && (style & PLAIN) == 0 && !breaks {
         let a: u64 = 0
         while a < n && !is_word(r.chars[a]) { a += 1 }
         let word = std.bytes.Bytes.new()
@@ -157,6 +165,7 @@ priv fn Row.word(mut r: Row, f: Fonts, face: u8, size: f32, tone: u8, style: u8,
         left = head
     }
     r.chars.clear()
+    r.ats.clear()
 }
 
 /// The signs after which long code and web addresses may go to the next line.
@@ -176,7 +185,7 @@ priv fn Row.space(mut r: Row, f: Fonts, face: u8, size: f32, style: u8, link: u3
 /// Adds running text. Quotes and dashes become the signs TeX makes of `` '' -- and ---.
 pub fn Row.text(mut r: Row, f: Fonts, t: Type, s: [u8], style: u8, link: u32, tone: u8) {
     let face = styled(t, style)
-    let code = (style & CODED) != 0
+    let code = (style & PLAIN) != 0
     let address = link != 0 && !code && std.bytes.find_byte(s, 0, s.len(), ' ') >= s.len()
     let fresh = r.items.len() == 0 || r.items[r.items.len() - 1].kind is .Glue
     let at: u64 = 0
@@ -184,6 +193,7 @@ pub fn Row.text(mut r: Row, f: Fonts, t: Type, s: [u8], style: u8, link: u32, to
     let before: u32 = if fresh { ' ' } else { 'a' }
     while at < s.len() {
         let c = char_at(s, at)
+        let here = at
         at += c.len
         let cp = c.cp
         if cp == ' ' || cp == '\n' || cp == '\t' {
@@ -212,6 +222,7 @@ pub fn Row.text(mut r: Row, f: Fonts, t: Type, s: [u8], style: u8, link: u32, to
             }
         }
         r.chars.push(cp)
+        r.ats.push((here.to_u32(), at.to_u32()))
         before = cp
         let sf = space_factor(cp)
         if sf > 0 { r.factor = if r.factor < 1000 && sf > 1000 { 1000 } else { sf } }
@@ -299,7 +310,7 @@ priv fn Row.part(mut r: Row, m: Formula, from: f32, to: f32, tone: u8, style: u8
     for i in 0..m.inks.len() {
         if used[i] || m.inks[i].x >= to && to < m.width { continue }
         used[i] = true
-        r.inks.push(Ink { x: m.inks[i].x - from, tone, ..m.inks[i] })
+        r.inks.push(Ink { x: m.inks[i].x - from, tone, piece: r.piece, ..m.inks[i] })
     }
     for i in 0..m.bars.len() {
         if bar_used[i] || m.bars[i].x >= to && to < m.width { continue }
@@ -361,7 +372,7 @@ pub fn Slab.add(mut s: Slab, r: Row, left: f32, width: f32, side: Side, emergenc
 }
 
 priv fn Slab.line(mut s: Slab, r: Row, start: u64, end: u64, x: f32, ratio: f64, before: Option<Item>, after: Option<Item>) {
-    let line = Line { inks: s.inks.len().to_u32(), bars: s.bars.len().to_u32(), zones: s.zones.len().to_u32(), feet: s.feet.len().to_u32(), hyphen: after.is_some() }
+    let line = Line { inks: s.inks.len().to_u32(), bars: s.bars.len().to_u32(), zones: s.zones.len().to_u32(), feet: s.feet.len().to_u32(), pictures: s.pictures.len().to_u32(), hyphen: after.is_some() }
     let pen: f64 = 0.0
     let first_box = true
     let last_box = end
@@ -419,6 +430,7 @@ priv fn Slab.line(mut s: Slab, r: Row, start: u64, end: u64, x: f32, ratio: f64,
     line.ink_count = s.inks.len().to_u32() - line.inks
     line.bar_count = s.bars.len().to_u32() - line.bars
     line.zone_count = s.zones.len().to_u32() - line.zones
+    line.picture_count = s.pictures.len().to_u32() - line.pictures
     line.foot_count = s.feet.len().to_u32() - line.feet
     s.last = 0.0
     for k in line.inks.to_u64()..s.inks.len() { s.last = std.num.max(s.last, s.inks[k].x + s.inks[k].size * 0.5) }

@@ -28,6 +28,38 @@ pub fn c_know(h: u64, titles: [u8]) { std.hot.with_box_mut<galley.Desk, ()>(h) {
 @export("galley_desk_set")
 pub fn c_set(h: u64, id: u32, source: [u8]) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => d.set(id, source) } }
 
+/// The same as it is worked on, with the caret at a byte of the source, or 0xFFFFFFFF for none.
+@export("galley_desk_show")
+pub fn c_show(h: u64, id: u32, source: [u8], caret: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => d.show(id, source, caret, true) } }
+
+/// Leaves where a byte of the source is shown: page u32, then x, top and bottom f32. Answers 0 when nowhere.
+@export("galley_desk_caret")
+pub fn c_caret(h: u64, at: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => d.tell_caret(at); d.out.len() } }
+
+/// Leaves a box for each part of the pages that shows a stretch of the source: page u32, then x, y, w and h f32.
+@export("galley_desk_patches")
+pub fn c_patches(h: u64, from: u64, to: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => d.tell_patches(from, to); d.out.len() } }
+
+/// The byte of the source that a point on a page means.
+@export("galley_desk_hit")
+pub fn c_hit(h: u64, page: u64, x: f32, y: f32) -> u64 { std.hot.with_box<galley.Desk, u64>(h) { d => d.hit(page, x, y) } }
+
+/// The byte a line down (1) or up (0) from another, nearest to `x`.
+@export("galley_desk_step")
+pub fn c_step(h: u64, at: u64, down: u64, x: f32) -> u64 { std.hot.with_box<galley.Desk, u64>(h) { d => d.step(at, down == 1, x) } }
+
+/// Where the shown line around a byte starts (0) or ends (1).
+@export("galley_desk_edge")
+pub fn c_edge(h: u64, at: u64, end: u64) -> u64 { std.hot.with_box<galley.Desk, u64>(h) { d => d.edge(at, end == 1) } }
+
+/// The first byte that is shown as text, from a byte in a bullet or another sign on.
+@export("galley_desk_snap")
+pub fn c_snap(h: u64, at: u64) -> u64 { std.hot.with_box<galley.Desk, u64>(h) { d => d.snap(at) } }
+
+/// Where the text of a page starts and ends, as two f32, the start in the lower half.
+@export("galley_desk_extent")
+pub fn c_extent(h: u64, page: u64) -> u64 { std.hot.with_box<galley.Desk, u64>(h) { d => let e = d.book.extent(page); e.0.to_bits().to_u64() | (e.1.to_bits().to_u64() << 32) } }
+
 @export("galley_desk_stamp")
 pub fn c_stamp(h: u64, page: u64) -> u64 { std.hot.with_box<galley.Desk, u64>(h) { d => if page < d.book.pages.len() { d.book.pages[page].stamp } else { 0 } } }
 
@@ -106,6 +138,43 @@ pub fn c_kin(h: u64, id: u32) -> u64 {
         let k = s.shelf.kin(id)
         s.out.clear()
         s.out.push_str(std.json.encode(k))
+        s.out.len()
+    }
+}
+
+/// What a request asks for, and the notes it is about. `now` is the open note, or 0.
+@derive(std.Json)
+priv struct Asked { kind: str, about: str, notes: Vec<galley.Meant> }
+
+@export("galley_shelf_wish")
+pub fn c_wish(h: u64, ask: [u8], now: u32) -> u64 {
+    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
+        let w = galley.wish(words(ask))
+        let notes = if w.about.len() > 0 { s.shelf.meant(w.about, now) } else { [] }
+        s.out.clear()
+        s.out.push_str(std.json.encode(Asked { kind: w.kind.clone(), about: w.about.clone(), notes }))
+        s.out.len()
+    }
+}
+
+@export("galley_shelf_twins")
+pub fn c_twins(h: u64) -> u64 {
+    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
+        let list = s.shelf.twins()
+        s.out.clear()
+        s.out.push_str(std.json.encode(list))
+        s.out.len()
+    }
+}
+
+/// Makes one text of the notes with these ids, each four bytes, under a title or none.
+@export("galley_shelf_merge")
+pub fn c_merge(h: u64, title: [u8], ids: [u8]) -> u64 {
+    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
+        let list = [ids[i * 4].to_u32() | (ids[i * 4 + 1].to_u32() << 8) | (ids[i * 4 + 2].to_u32() << 16) | (ids[i * 4 + 3].to_u32() << 24) for i in 0..ids.len() / 4]
+        let w = s.shelf.merge(words(title), list)
+        s.out.clear()
+        s.out.push_str(std.json.encode(w))
         s.out.len()
     }
 }

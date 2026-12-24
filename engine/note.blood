@@ -6,6 +6,13 @@ pub const BOLDED: u8 = 1
 pub const SLANTED: u8 = 2
 pub const CODED: u8 = 4
 pub const STRUCK: u8 = 8
+/// Source shown as it was typed, because the caret is in it.
+pub const RAW: u8 = 16
+/// A mark that is hidden unless the caret is by it.
+pub const FAINT: u8 = 32
+
+/// No place in the source, or no caret.
+pub const NONE: u64 = 0xFFFF_FFFF
 
 @derive(Copy, Eq)
 pub enum Op {
@@ -18,10 +25,16 @@ pub enum Op {
     Foot
     /// `from..to` is the file, and the link before it holds nothing.
     Image
+    /// Source that is hidden, at `src..end`; `link` is its group. None is left once a block is read.
+    Mark
 }
 
 @derive(Copy)
-pub struct Piece { op: Op, style: u8 = 0, link: u32 = 0, from: u64 = 0, to: u64 = 0, src: u32 = 0 }
+pub struct Piece { op: Op, style: u8 = 0, link: u32 = 0, from: u64 = 0, to: u64 = 0, src: u32 = 0, end: u32 = 0 }
+
+/// From byte `text` of the note's text on, the letters are those of the source from `src` on.
+@derive(Copy)
+priv struct Run { text: u64, src: u64 }
 
 @derive(Copy, Eq)
 pub enum LinkKind {
@@ -57,6 +70,14 @@ pub enum BlockKind {
     Cell
     /// The text of footnote `number`; these stand after all other blocks.
     Foot
+    /// Source, line by line, because the caret is in it.
+    Raw
+    /// An empty line that holds the caret at `number`. `level` 1 when a new paragraph would start there,
+    /// 2 at the head of the note.
+    Blank
+    /// An empty line between two blocks, at `number`. `level` 1 when it stands right below another one: the
+    /// first is the space that parts paragraphs anyway, each further one is a line of its own.
+    Gap
 }
 
 @derive(Copy)
@@ -74,18 +95,30 @@ pub struct Note {
     title: str, author: str, date: str
     /// Whether headings carry numbers. A note that numbers its own headings keeps its own.
     numbered: bool
+    priv runs: Vec<Run>
 }
 
 /// What is needed while a note is read.
-priv struct Reading { seek: u64 = 0, style: u8 = 0, link: u32 = 0, feet: Vec<u64>, bold: u64 = 0, slant: u64 = 0, struck: u64 = 0 }
+priv struct Reading {
+    seek: u64 = 0, style: u8 = 0, link: u32 = 0, feet: Vec<u64>, bold: u64 = 0, slant: u64 = 0, struck: u64 = 0
+    /// Where in the block's text the reading stands, and what to add to a place in it to have one in the note.
+    pos: u64 = 0, shift: u64 = 0
+    caret: u64 = NONE
+    /// What marks belong together, as places in the source, and those not closed yet.
+    groups: Vec<Slice>, open: Vec<u32>
+    wrapped: bool = false
+    /// Inside an image's words, which are not shown.
+    mute: bool = false
+}
 
 priv fn slice_str(s: [u8], at: Slice) -> str { std.text.from_utf8_slice(s[at.from..at.to]) ?? "" }
 
-/// Adds text to the block that is being read, onto the last piece when nothing changed.
+/// Adds text to the block that is being read, onto the last piece when nothing changed. `src` is where it stands in the source.
 priv fn Note.say(mut n: Note, r: Reading, first: u64, t: [u8], style: u8, src: u64) {
     if t.len() == 0 { return }
     let from = n.text.len()
     n.text.push_bytes(t)
+    n.stands(from, src)
     if n.pieces.len() > first {
         let k = n.pieces.len() - 1
         let p = n.pieces[k]
@@ -93,6 +126,96 @@ priv fn Note.say(mut n: Note, r: Reading, first: u64, t: [u8], style: u8, src: u
     }
     n.pieces.push(Piece { op: .Text, style, link: r.link, from, to: n.text.len(), src: src.to_u32() })
 }
+
+/// Notes that the text from `from` on is the source from `src` on.
+priv fn Note.stands(mut n: Note, from: u64, src: u64) {
+    if n.runs.len() > 0 {
+        let q = n.runs[n.runs.len() - 1]
+        if q.src != NONE && src != NONE && src == q.src + (from - q.text) { return }
+    }
+    n.runs.push(Run { text: from, src })
+}
+
+/// Where a byte of the note's text stands in the source, or NONE.
+pub fn Note.place(n: Note, at: u64) -> u64 {
+    let (lo, hi): (u64, u64) = (0, n.runs.len())
+    while lo < hi { let mid = (lo + hi) / 2; if n.runs[mid].text <= at { lo = mid + 1 } else { hi = mid } }
+    if lo == 0 || n.runs[lo - 1].src == NONE { return NONE }
+    n.runs[lo - 1].src + (at - n.runs[lo - 1].text)
+}
+
+priv fn Reading.near(r: Reading, from: u64, to: u64) -> bool { r.caret != NONE && from <= r.caret && r.caret <= to }
+
+/// Where byte `at` of a block's text stands in the note's source.
+priv fn Reading.place(r: Reading, b: md.Batch, span: md.Span, at: u64) -> u64 {
+    if span.end == span.start { return NONE }
+    let k = std.num.min(span.start + at, span.end - 1)
+    b.source_span(md.Span { start: k, end: k + 1 }).start + r.shift + (span.start + at - k)
+}
+
+/// Passes over `len` bytes of marks. They are kept only when a caret could show them.
+priv fn Note.mark(mut n: Note, mut r: Reading, b: md.Batch, span: md.Span, len: u64, group: u32) {
+    let from = r.pos
+    r.pos = std.num.min(r.pos + len, span.end - span.start)
+    if r.caret == NONE || r.mute || r.pos == from { return }
+    n.pieces.push(Piece { op: .Mark, style: r.style, link: group, src: r.place(b, span, from).to_u32(), end: (r.place(b, span, r.pos - 1) + 1).to_u32() })
+}
+
+priv fn Reading.group(mut r: Reading, from: u64) -> u32 { r.groups.push(Slice { from, to: NONE }); (r.groups.len() - 1).to_u32() }
+priv fn Reading.close(mut r: Reading, g: u32, to: u64) { if g.to_u64() < r.groups.len() { r.groups[g.to_u64()].to = to } }
+
+/// Shows the marks the caret is by, drops the others, and joins the text they parted.
+priv fn Note.show(mut n: Note, mut r: Reading, s: [u8], first: u64) {
+    let any = false
+    for i in first..n.pieces.len() { if n.pieces[i].op is .Mark { any = true; break } }
+    if any {
+        let old = n.pieces[first..n.pieces.len()].to_vec()
+        n.pieces.items.truncate(first)
+        for p in old {
+            if p.op is .Mark {
+                let g = r.groups[p.link.to_u64()]
+                if !r.near(g.from, g.to) || p.end.to_u64() > s.len() { continue }
+                let from = n.text.len()
+                n.text.push_bytes(s[p.src.to_u64()..p.end.to_u64()])
+                n.stands(from, p.src.to_u64())
+                n.pieces.push(Piece { op: .Text, style: p.style | FAINT, from, to: n.text.len(), src: p.src })
+                continue
+            }
+            if n.pieces.len() > first {
+                let k = n.pieces.len() - 1
+                let q = n.pieces[k]
+                if p.op is .Text && q.op is .Text && q.to == p.from && q.style == p.style && q.link == p.link { n.pieces[k].to = p.to; continue }
+            }
+            n.pieces.push(p)
+        }
+    }
+    r.groups.clear()
+    r.open.clear()
+}
+
+/// Lines that an editor broke at one width, rather than a person where they wanted: the next word never
+/// had room on the line before it. That has to hold for several lines, most of which stop in mid sentence,
+/// or a line that somebody ended with Return would be put back on the one above.
+priv fn is_wrapped(t: [u8]) -> bool {
+    let wide: u64 = 0
+    let at: u64 = 0
+    while at < t.len() { let end = line_end(t, at); wide = std.num.max(wide, end - at); at = end + 1 }
+    if wide < 60 || wide > 120 { return false }
+    at = 0
+    let (lines, stops): (u64, u64) = (0, 0)
+    loop {
+        let end = line_end(t, at)
+        if end >= t.len() { return lines >= 3 && stops * 2 < lines }
+        let word = end + 1
+        while word < t.len() && !is_gap(t[word]) { word += 1 }
+        if end - at + (word - end) <= wide { return false }
+        lines += 1
+        if end > at && is_stop(t[end - 1]) { stops += 1 }
+        at = end + 1
+    }
+}
+
+priv fn is_stop(c: u8) -> bool { c == '.' || c == '?' || c == '!' || c == ':' }
 
 /// The find a blank at the reading place stands for.
 priv fn Reading.next(mut r: Reading, m: Masked, len: u64) -> Option<Found> {
@@ -104,23 +227,45 @@ priv fn Reading.next(mut r: Reading, m: Masked, len: u64) -> Option<Found> {
     .None
 }
 
-/// Text that may hold blanks: math, links and footnote marks come back in their places.
-priv fn Note.fill(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names, first: u64, t: [u8]) {
+/// Text that may hold blanks: math, links and footnote marks come back in their places. `src` is where `t` stands.
+priv fn Note.fill(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names, first: u64, t: [u8], src: u64) {
     let at: u64 = 0
     let plain: u64 = 0
     let style = r.style
     while at < t.len() {
         if t[at] != HOLE { at += 1; continue }
-        n.say(r, first, t[plain..at], style, 0)
+        n.say(r, first, t[plain..at], style, src + plain)
         let end = at + 1
         while end < t.len() && t[end] == FILL { end += 1 }
         if r.next(m, end - at) is .Some(f) {
-            let src = f.from.to_u32()
+            let (src, stop) = (f.from.to_u32(), f.to.to_u32())
+            let near = r.near(f.from, f.to)
             match f.kind {
-                .Math | .Display => {
+                .Plain => n.say(r, first, s[f.from..f.to], style, f.from),
+                .Math => {
+                    if near { n.say(r, first, s[f.from..f.to], style | RAW, f.from) }
+                    else {
+                        let from = n.text.len()
+                        n.text.push_bytes(s[f.a..f.b])
+                        n.pieces.push(Piece { op: .Math, style, link: r.link, from, to: n.text.len(), src, end: stop })
+                    }
+                }
+                .Display => {
+                    if near {
+                        // The source goes above the formula it makes.
+                        let line = f.from
+                        loop {
+                            let next = std.num.min(line_end(s, line), f.to)
+                            n.say(r, first, s[line..next], style | RAW, line)
+                            if next >= f.to { break }
+                            n.pieces.push(Piece { op: .Break, src: next.to_u32() })
+                            line = next + 1
+                        }
+                    }
+                    else if n.pieces.len() > first && n.pieces[n.pieces.len() - 1].op is .Break { let _ = try n.pieces.pop() }
                     let from = n.text.len()
                     n.text.push_bytes(s[f.a..f.b])
-                    n.pieces.push(Piece { op: if f.kind is .Math { .Math } else { .Display }, style, link: r.link, from, to: n.text.len(), src })
+                    n.pieces.push(Piece { op: .Display, style, link: r.link, from, to: n.text.len(), src: if near { NONE.to_u32() } else { src }, end: stop })
                 }
                 .Wiki => {
                     let bar = f.a
@@ -129,13 +274,15 @@ priv fn Note.fill(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names,
                     while name < bar && s[name] != '#' { name += 1 }
                     let target = trim(s, f.a, name)
                     let label = if bar < f.b { trim(s, bar + 1, f.b) } else { trim(s, f.a, f.b) }
+                    if near { n.say(r, first, s[f.from..label.from], style | FAINT, f.from) }
                     let from = n.text.len()
                     n.text.push_bytes(s[target.from..target.to])
                     n.links.push(Link { kind: .Written, from, to: n.text.len(), id: names.find(s[target.from..target.to]) })
                     let outer = r.link
                     r.link = n.links.len().to_u32()
-                    n.say(r, first, s[label.from..label.to], style, f.from)
+                    n.say(r, first, s[label.from..label.to], style, label.from)
                     r.link = outer
+                    if near { n.say(r, first, s[label.to..f.to], style | FAINT, label.to) }
                 }
                 .Foot => {
                     let which: Option<u64> = .None
@@ -144,7 +291,8 @@ priv fn Note.fill(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names,
                         let number: u64 = 0
                         for k in 0..r.feet.len() { if r.feet[k] == i { number = k + 1 } }
                         if number == 0 { r.feet.push(i); number = r.feet.len() }
-                        n.pieces.push(Piece { op: .Foot, from: number, src })
+                        if near { n.say(r, first, s[f.from..f.to], style | FAINT, f.from) }
+                        n.pieces.push(Piece { op: .Foot, from: number, src: if near { NONE.to_u32() } else { src }, end: stop })
                     }
                     else { n.say(r, first, s[f.from..f.to], style, f.from) }
                 }
@@ -153,7 +301,50 @@ priv fn Note.fill(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names,
         at = end
         plain = end
     }
-    n.say(r, first, t[plain..t.len()], style, 0)
+    n.say(r, first, t[plain..t.len()], style, src + plain)
+}
+
+/// Text of a block, found again in the block's own letters: what an escape or an entity hides stays hidden.
+priv fn Note.text_of(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names, first: u64, b: md.Batch, span: md.Span, word: [u8], code: bool) {
+    let t = span.slice(b.text)
+    let i: u64 = 0
+    while i < word.len() {
+        // Letters that are the same in both.
+        let (from, at) = (i, r.pos)
+        while i < word.len() && r.pos < t.len() && t[r.pos] == word[i] && t[r.pos] != '\n' { i += 1; r.pos += 1 }
+        if i > from && !r.mute {
+            // A block's lines need not follow each other in the source, but one line does.
+            let src = r.place(b, span, at)
+            if code { n.say(r, first, word[from..i], r.style | CODED, src) } else { n.fill(mut r, s, m, names, first, word[from..i], src) }
+        }
+        if i >= word.len() { return }
+        if !code && r.pos + 1 < t.len() && t[r.pos] == '\\' && t[r.pos + 1] == word[i] {
+            let src = r.place(b, span, r.pos)
+            let g = r.group(src)
+            r.close(g, src + 2)
+            n.mark(mut r, b, span, 1, g)
+            continue
+        }
+        let c = char_at(word, i)
+        let src = if t.len() > 0 { r.place(b, span, r.pos) } else { NONE }
+        if r.pos < t.len() && t[r.pos] == '\n' { r.pos += 1; while r.pos < t.len() && (t[r.pos] == ' ' || t[r.pos] == '\t') && !(i + 1 < word.len() && word[i + 1] == t[r.pos]) { r.pos += 1 } }
+        else if !code && r.pos < t.len() && t[r.pos] == '&' {
+            let end = r.pos
+            while end < t.len() && t[end] != ';' && end < r.pos + 40 { end += 1 }
+            r.pos = std.num.min(end + 1, t.len())
+        }
+        else {
+            // Lost: go on where the next letters are found.
+            let more = word[i..std.num.min(i + 12, word.len())]
+            let k = r.pos
+            while k < t.len() && !starts(t, k, more) { k += 1 }
+            if k < t.len() { r.pos = k; continue }
+            if !r.mute { n.say(r, first, word[i..word.len()], if code { r.style | CODED } else { r.style }, src) }
+            return
+        }
+        if !r.mute { n.say(r, first, word[i..i + c.len], if code { r.style | CODED } else { r.style }, src) }
+        i += c.len
+    }
 }
 
 /// Blanks inside text that is shown as written, such as a link's address, count as read.
@@ -172,33 +363,79 @@ priv fn Reading.restyle(mut r: Reading) {
     r.style = (if r.bold > 0 { BOLDED } else { 0 }) | (if r.slant % 2 == 1 { SLANTED } else { 0 }) | (if r.struck > 0 { STRUCK } else { 0 })
 }
 
-priv fn Note.inline(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names, first: u64, e: md.Inline) {
+/// How long the rest of a link or an image is: "](address)", "][name]" or "]".
+priv fn link_tail(t: [u8], at: u64) -> u64 {
+    if at >= t.len() || t[at] != ']' { return 0 }
+    let i = at + 1
+    if i < t.len() && t[i] == '[' { while i < t.len() && t[i] != ']' { i += 1 }; return std.num.min(i + 1, t.len()) - at }
+    if i >= t.len() || t[i] != '(' { return 1 }
+    let depth: u64 = 0
+    let quote: u8 = 0
+    while i < t.len() {
+        let c = t[i]
+        if c == '\\' { i += 2; continue }
+        if quote != 0 { if c == quote { quote = 0 } }
+        else if c == '"' && t[i - 1] == ' ' { quote = c }
+        else if c == '(' { depth += 1 }
+        else if c == ')' { depth -= 1; if depth == 0 { return i + 1 - at } }
+        i += 1
+    }
+    1
+}
+
+priv fn Note.inline(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names, first: u64, b: md.Batch, span: md.Span, e: md.Inline) {
+    let t = span.slice(b.text)
     match e {
-        .Text { text } => n.fill(mut r, s, m, names, first, text),
-        .Code { text } => n.say(r, first, text, r.style | CODED, 0),
+        .Text { text } => n.text_of(mut r, s, m, names, first, b, span, text, false),
+        .Code { text } => {
+            let ticks: u64 = 0
+            while r.pos + ticks < t.len() && t[r.pos + ticks] == '`' { ticks += 1 }
+            let g = r.group(r.place(b, span, r.pos))
+            let lead: u64 = if r.pos + ticks < t.len() && t[r.pos + ticks] == ' ' && !(text.len() > 0 && text[0] == ' ') { 1 } else { 0 }
+            n.mark(mut r, b, span, ticks + lead, g)
+            n.text_of(mut r, s, m, names, first, b, span, text, true)
+            let tail = if r.pos < t.len() && t[r.pos] == ' ' { 1 } else { 0 }
+            n.mark(mut r, b, span, ticks + tail, g)
+            r.close(g, r.place(b, span, r.pos - 1) + 1)
+        }
         .Html { text } => {
-            if text.len() >= 4 && lower(text[1].to_u32()) == 'b' && lower(text[2].to_u32()) == 'r' && !is_word(text[3].to_u32()) { n.pieces.push(Piece { op: .Break }) }
-            else if !starts(text, 0, b"<!--") { n.say(r, first, text, r.style | CODED, 0) }
+            let src = r.place(b, span, r.pos)
+            r.pos = std.num.min(r.pos + text.len(), t.len())
+            if text.len() >= 4 && lower(text[1].to_u32()) == 'b' && lower(text[2].to_u32()) == 'r' && !is_word(text[3].to_u32()) { n.pieces.push(Piece { op: .Break, src: src.to_u32() }) }
+            else if !starts(text, 0, b"<!--") || r.near(src, src + text.len()) { n.say(r, first, text, r.style | CODED, src) }
         }
         .Autolink { kind, text, safe } => {
+            if r.pos < t.len() && t[r.pos] == '<' { r.pos += 1 }
             let from = n.text.len()
             if kind is .Email { n.text.push_str("mailto:") }
             if kind is .Www { n.text.push_str("http://") }
             n.text.push_bytes(text)
             if safe { n.links.push(Link { kind: .Web, from, to: n.text.len(), id: .None }); r.link = n.links.len().to_u32() }
-            n.say(r, first, text, r.style, 0)
+            n.say(r, first, text, r.style, r.place(b, span, r.pos))
+            r.pos = std.num.min(r.pos + text.len(), t.len())
+            if r.pos < t.len() && t[r.pos] == '>' { r.pos += 1 }
             r.link = 0
         }
         .Open { tag } => {
+            let len: u64 = match tag { .Em => 1, .Strong => 2, .Del => if starts(t, r.pos, b"~~") { 2 } else { 1 } }
+            let g = r.group(r.place(b, span, r.pos))
+            r.open.push(g)
+            n.mark(mut r, b, span, len, g)
             match tag { .Em => { r.slant += 1 }, .Strong => { r.bold += 1 }, .Del => { r.struck += 1 } }
             r.restyle()
         }
         .Close { tag } => {
             match tag { .Em => { r.slant -= 1 }, .Strong => { r.bold -= 1 }, .Del => { r.struck -= 1 } }
             r.restyle()
+            let g = r.open.pop() ?? 0
+            n.mark(mut r, b, span, match tag { .Em => 1, .Strong => 2, .Del => if starts(t, r.pos, b"~~") { 2 } else { 1 } }, g)
+            if r.pos > 0 { r.close(g, r.place(b, span, r.pos - 1) + 1) }
         }
         .Link { dest, safe, .. } => {
             r.skip(m, dest)
+            let g = r.group(r.place(b, span, r.pos))
+            r.open.push(g)
+            n.mark(mut r, b, span, 1, g)
             if safe {
                 let from = n.text.len()
                 n.text.push_bytes(dest)
@@ -206,23 +443,62 @@ priv fn Note.inline(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Name
                 r.link = n.links.len().to_u32()
             }
         }
-        .EndLink => { r.link = 0 }
+        .EndLink => {
+            r.link = 0
+            let g = r.open.pop() ?? 0
+            n.mark(mut r, b, span, link_tail(t, r.pos), g)
+            if r.pos > 0 { r.close(g, r.place(b, span, r.pos - 1) + 1) }
+        }
         .Image { dest, .. } => {
             r.skip(m, dest)
+            let src = r.place(b, span, r.pos)
+            r.pos = std.num.min(r.pos + 2, t.len())
+            r.mute = true
             let from = n.text.len()
             n.text.push_bytes(dest)
-            n.pieces.push(Piece { op: .Image, from, to: n.text.len() })
+            n.pieces.push(Piece { op: .Image, from, to: n.text.len(), src: src.to_u32() })
         }
-        .EndImage => {}
-        .Break { kind } => { if kind is .Hard { n.pieces.push(Piece { op: .Break }) } else { n.say(r, first, b" ", r.style, 0) } }
+        .EndImage => {
+            r.mute = false
+            r.pos = std.num.min(r.pos + link_tail(t, r.pos), t.len())
+            if n.pieces.len() > first && r.pos > 0 {
+                let k = n.pieces.len() - 1
+                let p = n.pieces[k]
+                let end = r.place(b, span, r.pos - 1) + 1
+                n.pieces[k].end = end.to_u32()
+                if r.near(p.src.to_u64(), end) && end <= s.len() {
+                    // The source goes above the picture.
+                    let _ = try n.pieces.pop()
+                    n.say(r, first, s[p.src.to_u64()..end], r.style | RAW, p.src.to_u64())
+                    n.pieces.push(Piece { op: .Break, src: end.to_u32() })
+                    n.pieces.push(Piece { src: NONE.to_u32(), ..p })
+                }
+            }
+        }
+        .Break { kind } => {
+            let src = r.place(b, span, r.pos)
+            while r.pos < t.len() && t[r.pos] != '\n' { r.pos += 1 }
+            if r.pos < t.len() { src = r.place(b, span, r.pos); r.pos += 1 }
+            while r.pos < t.len() && (t[r.pos] == ' ' || t[r.pos] == '\t') { r.pos += 1 }
+            if r.mute { return }
+            if kind is .Hard || !r.wrapped {
+                // A formula on its own line ends the line it stands in by itself.
+                if n.pieces.len() > first && n.pieces[n.pieces.len() - 1].op is .Display && kind is .Soft { return }
+                n.pieces.push(Piece { op: .Break, src: src.to_u32() })
+            }
+            else { n.say(r, first, b" ", r.style, src) }
+        }
     }
 }
 
 /// Reads a note. `me` is its own id, which its text never links to.
-pub fn Note.read(s: [u8], names: Names, me: u32) -> Note {
+pub fn Note.read(s: [u8], names: Names, me: u32) -> Note { Note.read_at(s, names, me, NONE) }
+
+/// Reads a note with a caret in it. What the caret is in or by is shown as source, so that it can be changed.
+pub fn Note.read_at(s: [u8], names: Names, me: u32, caret: u64) -> Note {
     let m = mask(s)
-    let n = Note { text: std.bytes.Bytes.with_capacity(s.len() + 64), blocks: [], pieces: [], links: [], aligns: [], title: slice_str(s, m.title), author: slice_str(s, m.author), date: slice_str(s, m.date), numbered: true }
-    let r = Reading { feet: [] }
+    let n = Note { text: std.bytes.Bytes.with_capacity(s.len() + 64), blocks: [], pieces: [], links: [], aligns: [], title: slice_str(s, m.title), author: slice_str(s, m.author), date: slice_str(s, m.date), numbered: true, runs: [] }
+    let r = Reading { feet: [], groups: [], open: [], caret }
     n.blocks_of(m.text.view_of(), 0, mut r, s, m, names)
     let done: u64 = 0
     while done < r.feet.len() {
@@ -247,11 +523,121 @@ pub fn Note.read(s: [u8], names: Names, me: u32) -> Note {
     }
     n.head()
     n.point(names, me)
+    n.gaps(s, m, caret)
+    if caret != NONE { n.hold(s, m, std.num.min(caret, s.len())) }
     n
+}
+
+/// Finds the empty lines between blocks, so that each line of the source has its line on the page.
+priv fn Note.gaps(mut n: Note, s: [u8], m: Masked, caret: u64) {
+    let old = std.mem.take(mut n.blocks)
+    // What opens around the next block comes after the empty lines before it.
+    let held: Vec<Block> = []
+    let end = m.front
+    let titled = n.title.len() > 0 || n.author.len() > 0 || n.date.len() > 0
+    let i: u64 = 0
+    while i < old.len() && !(old[i].kind is .Foot) {
+        let b = old[i]
+        i += 1
+        match b.kind {
+            .OpenList | .OpenQuote | .Item => held.push(b)
+            .CloseItem | .CloseList | .CloseQuote => { for h in held { n.blocks.push(h) }; held.clear(); n.blocks.push(b) }
+            .Cell | .Title => n.blocks.push(b)
+            _ => {
+                let to = back(s, std.num.min(b.src.from, s.len()))
+                n.empty(s, end, to, if n.blocks.len() > 0 || titled { 1 } else if caret != NONE { 0 } else { NONE })
+                for h in held { n.blocks.push(h) }
+                held.clear()
+                n.blocks.push(b)
+                end = std.num.max(end, std.num.min(b.src.to, s.len()))
+            }
+        }
+    }
+    for h in held { n.blocks.push(h) }
+    if caret != NONE && caret > end {
+        let some = n.blocks.len() > 0 || titled
+        n.empty(s, end, back(s, std.num.min(caret, s.len())), if some { 1 } else { 0 })
+        if !some { n.blocks.push(Block { kind: .Blank, level: 2, number: caret, src: Slice { from: back(s, std.num.min(caret, s.len())), to: caret } }) }
+    }
+    while i < old.len() { n.blocks.push(old[i]); i += 1 }
+}
+
+/// Adds the empty lines of `from..to`: as space between blocks (`how` 1), as lines at the head of a note (0),
+/// or not at all (NONE).
+priv fn Note.empty(mut n: Note, s: [u8], from: u64, to: u64, how: u64) {
+    if how == NONE { return }
+    let at = from
+    if at > 0 && s[at - 1] != '\n' { at = line_end(s, at) + 1 }
+    let run: u64 = 0
+    while at < to {
+        let end = line_end(s, at)
+        if is_blank(s, at, end) {
+            n.blocks.push(Block { kind: if how == 1 { .Gap } else { .Blank }, level: if how == 0 { 2 } else if run > 0 { 1 } else { 0 }, number: at, src: Slice { from: at, to: end } })
+            run += 1
+        }
+        else { run = 0 }
+        at = end + 1
+    }
+}
+
+/// Gives the caret a place when no block holds it: on an empty line, or in source that is not shown.
+priv fn Note.hold(mut n: Note, s: [u8], m: Masked, caret: u64) {
+    let line = caret
+    while line > 0 && s[line - 1] != '\n' { line -= 1 }
+    let end = line_end(s, line)
+    let feet = n.blocks.len()
+    let at: u64 = 0
+    for i in 0..n.blocks.len() {
+        let b = n.blocks[i]
+        if b.kind is .Foot && i < feet { feet = i }
+        if b.kind is .CloseItem | .CloseList | .CloseQuote { continue }
+        if (b.kind is .Gap | .Blank) && b.src.from == line { return }
+        let leaf = !(b.kind is .OpenList | .OpenQuote | .Item)
+        if leaf && b.src.from <= end && caret <= line_end(s, std.num.min(b.src.to, s.len())) && (b.kind is .Raw || !is_blank(s, line, end)) { return }
+        if i < feet && b.src.from < caret { at = i + 1 }
+    }
+    let up = line == 0 || is_blank(s, if line > 1 { back(s, line - 1) } else { 0 }, line)
+    if is_blank(s, line, end) {
+        // An indented line still belongs to the item above it.
+        if caret == line || up { while at < feet && (n.blocks[at].kind is .CloseItem | .CloseList | .CloseQuote) { at += 1 } }
+        n.put(at, Block { kind: .Blank, level: if up { 1 } else { 0 }, number: caret, src: Slice { from: line, to: end } })
+        return
+    }
+    // An item that has no text yet.
+    if at > 0 && (n.blocks[at - 1].kind is .Item) && n.blocks[at - 1].src.from >= line {
+        n.put(at, Block { kind: .Blank, number: caret, src: Slice { from: line, to: end } })
+        return
+    }
+    let (from, to) = if caret <= m.front { (0u64, m.front) } else { (line, end) }
+    while at < feet && (n.blocks[at].kind is .CloseItem | .CloseList | .CloseQuote) { at += 1 }
+    n.raw(s, from, to)
+    let b = n.blocks.pop() ?? return
+    n.put(if caret <= m.front { 0 } else { at }, b)
+}
+
+/// Puts a block before block `at`.
+priv fn Note.put(mut n: Note, at: u64, b: Block) {
+    let i = n.blocks.len()
+    n.blocks.push(b)
+    while i > at { n.blocks[i] = n.blocks[i - 1]; i -= 1 }
+    n.blocks[i] = b
+}
+
+/// Where the line that ends at `at` starts.
+priv fn back(s: [u8], at: u64) -> u64 { let i = at; while i > 0 && s[i - 1] != '\n' { i -= 1 }; i }
+
+/// Adds `from..to` of the source as a block of its own.
+priv fn Note.raw(mut n: Note, s: [u8], from: u64, to: u64) {
+    let at = n.text.len()
+    n.text.push_bytes(s[from..to])
+    n.stands(at, from)
+    n.pieces.push(Piece { op: .Text, style: RAW, from: at, to: n.text.len(), src: from.to_u32() })
+    n.blocks.push(Block { kind: .Raw, first: n.pieces.len() - 1, count: 1, src: Slice { from, to } })
 }
 
 priv fn Note.blocks_of(mut n: Note, body: [u8], shift: u64, mut r: Reading, s: [u8], m: Masked, names: Names) {
     let stream = md.EventStream.new(.Gfm)
+    r.shift = shift
     stream.feed(body) { b, i => n.take(b, mut i, shift, mut r, s, m, names) }
     stream.finish { b, i => n.take(b, mut i, shift, mut r, s, m, names) }
 }
@@ -261,6 +647,8 @@ priv fn Note.take(mut n: Note, b: md.Batch, mut inl: md.Inlines, shift: u64, mut
         let at = b.sources[e]
         let src = Slice { from: at.start + shift, to: at.end + shift }
         let first = n.pieces.len()
+        r.pos = 0
+        r.mute = false
         while r.seek < m.finds.len() && m.finds[r.seek].from < src.from && src.to > src.from { r.seek += 1 }
         match b.events[e] {
             .Quote { count } => { for _ in 0..count { n.blocks.push(Block { kind: .OpenQuote, src }) } }
@@ -280,33 +668,61 @@ priv fn Note.take(mut n: Note, b: md.Batch, mut inl: md.Inlines, shift: u64, mut
                 }
             }
             .Heading { level, text } => {
-                inl.parse(text.slice(b.text)) { i => n.inline(mut r, s, m, names, first, i) }
+                let head = src.from
+                while head < src.to && s[head] == ' ' { head += 1 }
+                if head < src.to && s[head] == '#' && r.near(src.from, line_end(s, src.from)) {
+                    let to = head
+                    while to < src.to && s[to] == '#' { to += 1 }
+                    while to < s.len() && s[to] == ' ' { to += 1 }
+                    n.say(r, first, s[head..to], FAINT, head)
+                }
+                r.wrapped = true
+                inl.parse(text.slice(b.text)) { i => n.inline(mut r, s, m, names, first, b, text, i) }
+                n.show(mut r, s, first)
                 n.blocks.push(Block { kind: .Head, level, first, count: n.pieces.len() - first, src })
             }
             .Para { text, .. } => {
-                inl.parse(text.slice(b.text)) { i => n.inline(mut r, s, m, names, first, i) }
+                r.wrapped = is_wrapped(text.slice(b.text))
+                inl.parse(text.slice(b.text)) { i => n.inline(mut r, s, m, names, first, b, text, i) }
+                n.show(mut r, s, first)
                 if n.pieces.len() > first { n.blocks.push(Block { kind: .Para, first, count: n.pieces.len() - first, src }) }
             }
-            .Rule => n.blocks.push(Block { kind: .Rule, src }),
+            .Rule => { if r.near(src.from, line_end(s, src.to)) { n.raw(s, src.from, src.to) } else { n.blocks.push(Block { kind: .Rule, src }) } }
             .Code { text, .. } => {
-                n.say(r, first, unmasked(text.slice(b.text)), CODED, src.from)
+                let fenced = is_fence(s, src.from)
+                let to = src.to
+                // A block that is still open goes on to the end.
+                if fenced && !is_fence(s, back(s, to)) || back(s, to) <= src.from { while to < s.len() && is_gap(s[to]) { to += 1 } }
+                if fenced && r.near(src.from, to) {
+                    n.raw(s, back(s, src.from), to)
+                    continue
+                }
+                let t = text.slice(b.text)
+                let line: u64 = 0
+                while line < t.len() {
+                    let end = std.num.min(line_end(t, line) + 1, t.len())
+                    n.say(r, first, t[line..end], CODED, r.place(b, text, line))
+                    line = end
+                }
                 n.blocks.push(Block { kind: .Code, first, count: n.pieces.len() - first, src })
             }
             .Raw { text } => {
                 let t = text.slice(b.text)
-                if !starts(t, 0, b"<!--") {
-                    n.fill(mut r, s, m, names, first, t)
+                if starts(t, 0, b"<!--") { if r.near(src.from, src.to) { n.raw(s, src.from, src.to) } }
+                else {
+                    n.text_of(mut r, s, m, names, first, b, text, t, false)
                     n.blocks.push(Block { kind: .Para, first, count: n.pieces.len() - first, src })
                 }
             }
             .Table { text, layout } => {
+                if r.near(src.from, line_end(s, src.to)) { n.raw(s, back(s, src.from), src.to); continue }
                 let t = text.slice(b.text)
                 let columns = b.columns[layout.start..layout.end]
                 let table = n.blocks.len()
                 n.blocks.push(Block { kind: .Table, level: columns.len(), number: n.aligns.len(), src })
                 for c in columns {
                     n.aligns.push(c.align)
-                    n.cell(c.cell.slice(t), mut inl, mut r, s, m, names, src)
+                    n.cell(b, text, c.cell.start, c.cell.slice(t), mut inl, mut r, s, m, names, src)
                 }
                 let row: Vec<md.Span> = []
                 let at = layout.body
@@ -317,7 +733,7 @@ priv fn Note.take(mut n: Note, b: md.Batch, mut inl: md.Inlines, shift: u64, mut
                     md.split_table_row(line, mut row)
                     for c in 0..columns.len() {
                         let cell: [u8] = if c < row.len() { row[c].slice(line) } else { line[0..0] }
-                        n.cell(cell, mut inl, mut r, s, m, names, src)
+                        n.cell(b, text, if c < row.len() { at + row[c].start } else { end }, cell, mut inl, mut r, s, m, names, src)
                     }
                     at = end + 1
                 }
@@ -332,12 +748,17 @@ priv fn Note.take(mut n: Note, b: md.Batch, mut inl: md.Inlines, shift: u64, mut
     }
 }
 
-/// Code as it was typed. Nothing inside a fence is ever hidden, so this only borrows.
-priv fn unmasked(t: [u8]) -> [u8] from t { t }
+priv fn is_fence(s: [u8], at: u64) -> bool {
+    let i = at
+    while i < s.len() && (s[i] == ' ' || s[i] == '>') { i += 1 }
+    starts(s, i, b"```") || starts(s, i, b"~~~")
+}
 
-priv fn Note.cell(mut n: Note, cell: [u8], mut inl: md.Inlines, mut r: Reading, s: [u8], m: Masked, names: Names, src: Slice) {
+priv fn Note.cell(mut n: Note, b: md.Batch, span: md.Span, at: u64, cell: [u8], mut inl: md.Inlines, mut r: Reading, s: [u8], m: Masked, names: Names, src: Slice) {
     let first = n.pieces.len()
-    inl.parse_cell(cell) { i => n.inline(mut r, s, m, names, first, i) }
+    r.pos = at
+    inl.parse_cell(cell) { i => n.inline(mut r, s, m, names, first, b, span, i) }
+    n.show(mut r, s, first)
     n.blocks.push(Block { kind: .Cell, first, count: n.pieces.len() - first, src })
 }
 
@@ -346,7 +767,7 @@ pub fn Note.words(n: Note, b: Block) -> str {
     let out = std.bytes.Bytes.new()
     for i in b.first..b.first + b.count {
         let p = n.pieces[i]
-        if p.op is .Text { out.push_bytes(n.text.view_of()[p.from..p.to]) }
+        if p.op is .Text && (p.style & (RAW | FAINT)) == 0 { out.push_bytes(n.text.view_of()[p.from..p.to]) }
         if p.op is .Break { out.push_byte(' ') }
     }
     out.to_str() ?? ""
@@ -389,7 +810,7 @@ priv fn Note.point(mut n: Note, names: Names, me: u32) {
         let first = out.len()
         for k in b.first..b.first + b.count {
             let p = n.pieces[k]
-            let open = p.op is .Text && p.link == 0 && (p.style & CODED) == 0 && (b.kind is .Para | .Cell | .Foot)
+            let open = p.op is .Text && p.link == 0 && (p.style & (CODED | RAW | FAINT)) == 0 && (b.kind is .Para | .Cell | .Foot)
             if !open { out.push(p); continue }
             names.scan(n.text.view_of()[p.from..p.to], mut hits)
             let at = p.from

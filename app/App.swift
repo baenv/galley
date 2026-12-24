@@ -1,6 +1,6 @@
 import AppKit
 
-/// The one window: notes on the left, the text in the middle, the set page on the right.
+/// The one window: the notes on the left, and the open one on its page, where it is typed and read.
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSSplitViewDelegate {
     private let desk: Desk, proof: Desk, shelf = Shelf()
     private var store: Store
@@ -8,12 +8,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     private var window: NSWindow!
     private let split = Split()
-    private let side = Pane(), middle = Pane(), right = Pane()
+    private let side = Pane(), middle = Pane()
     private let search = Box("search notes", hint: "⌘⇧O")
     private let list = List("Notes", keeps: true), kin = List("Links of this note", keeps: false)
-    private let scroll: NSScrollView, editor: Editor
-    private let paper: Paper
-    private let state = Label(), counts = Label()
+    private let paper: Paper, editor: Editor
+    private let counts = Label()
+    private var state = "" { didSet { count() } }
     private let strip = Strip()
     private var auto: Press!, move: Press!, make: Press!, format: Press!, pdfs: Press!, texs: Press!
     private let place_ = Label("", Ink.faint, Face.plain(11))
@@ -47,7 +47,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard let d = Desk(fonts: fonts), let p = Desk(fonts: fonts) else { return nil }
         (desk, proof) = (d, p)
         paper = Paper(desk: d)
-        (scroll, editor) = Editor.make()
+        editor = Editor.make(paper, d)
         let (where_, folder) = Place.find()
         place = where_
         // A new folder starts with a few notes that show what can be done.
@@ -64,12 +64,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.mainMenu = menus()
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 880), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1160, height: 860), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Galley"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = Ink.ground
-        window.minSize = NSSize(width: 820, height: 480)
+        window.minSize = NSSize(width: 720, height: 480)
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.center()
@@ -87,10 +87,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         split.isVertical = true
         split.dividerStyle = .thin
         split.delegate = self
-        for p in [side, middle, right] { split.addArrangedSubview(p) }
+        for p in [side, middle] { split.addArrangedSubview(p) }
         split.setHoldingPriority(.init(260), forSubviewAt: 0)
         split.setHoldingPriority(.init(250), forSubviewAt: 1)
-        split.setHoldingPriority(.init(249), forSubviewAt: 2)
 
         make = Press("new note", .bone, .boxed, tip: "Start a note (Command N)") { [weak self] in self?.newNote(nil) }
         move = Press("", nil, .quiet) { [weak self] in self?.moveToCloud() }
@@ -105,43 +104,36 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
         format = Press("format", .needle, .boxed, tip: "Give the lines of this note their marks, words untouched (Shift Command F)") { [weak self] in self?.formatNote(nil) }
         auto = Press("format as i type", nil, .quiet, tip: "Marks are added a moment after you stop typing. Undo takes them off.") { [weak self] in self?.toggleTyping(nil) }
-        for v in [format!, auto!, state, scroll, strip] { middle.addSubview(v) }
-        state.alignment = .right
-        middle.place = { [weak self] _, s in
-            guard let self else { return }
-            let f = format.intrinsicContentSize, a = auto.intrinsicContentSize
-            format.frame = CGRect(x: 28, y: 14, width: f.width, height: 28)
-            auto.frame = CGRect(x: 28 + f.width + 18, y: 16, width: a.width, height: 24)
-            let from = auto.frame.maxX + 12
-            state.frame = CGRect(x: from, y: 19, width: max(0, s.width - from - 24), height: 18)
-            let h = strip.wanted
-            strip.frame = CGRect(x: 0, y: s.height - h, width: s.width, height: h)
-            strip.isHidden = h == 0
-            scroll.frame = CGRect(x: 0, y: 56, width: s.width, height: max(0, s.height - 56 - h))
-        }
+        pdfs = Press("save pdf", .page, .boxed, tip: "This note as a PDF, black on white (Command E)") { [weak self] in self?.savePDF(nil) }
+        texs = Press("save tex", .spine, .boxed, tip: "This note as a LaTeX file (Shift Command E)") { [weak self] in self?.saveTeX(nil) }
+        for v in [paper, format!, auto!, counts, pdfs!, texs!, strip] { middle.addSubview(v) }
+        counts.alignment = .right
+        middle.place = { [weak self] _, s in self?.placeMiddle(s) }
         strip.onSize = { [weak self] in self?.middle.needsLayout = true }
-
-        pdfs = Press("save pdf", .page, .boxed, tip: "The pages below as a PDF (Command E)") { [weak self] in self?.savePDF(nil) }
-        texs = Press("save tex", .spine, .boxed, tip: "The note as a LaTeX file (Shift Command E)") { [weak self] in self?.saveTeX(nil) }
-        right.ground = Ink.wash
-        for v in [counts, pdfs!, texs!, paper] { right.addSubview(v) }
-        right.place = { [weak self] _, s in
-            guard let self else { return }
-            let p = pdfs.intrinsicContentSize, t = texs.intrinsicContentSize
-            texs.frame = CGRect(x: s.width - 18 - t.width, y: 14, width: t.width, height: 28)
-            pdfs.frame = CGRect(x: texs.frame.minX - 10 - p.width, y: 14, width: p.width, height: 28)
-            counts.frame = CGRect(x: 20, y: 19, width: max(0, pdfs.frame.minX - 32), height: 18)
-            paper.frame = CGRect(x: 0, y: 56, width: s.width, height: max(0, s.height - 56))
-        }
         showPlace()
         showTyping()
     }
 
     private func layOut() {
-        let w = window.frame.width
         split.setPosition(250, ofDividerAt: 0)
-        split.setPosition(250 + ((w - 250) * 0.5).rounded(), ofDividerAt: 1)
-        split.autosaveName = "panes"
+        split.autosaveName = "side"
+    }
+
+    private func placeMiddle(_ s: CGSize) {
+        // With the notes hidden, the window's own buttons stand here.
+        let left: CGFloat = side.isHidden ? 92 : 28
+        let f = format.intrinsicContentSize, a = auto.intrinsicContentSize, p = pdfs.intrinsicContentSize, t = texs.intrinsicContentSize
+        format.frame = CGRect(x: left, y: 14, width: f.width, height: 28)
+        auto.frame = CGRect(x: format.frame.maxX + 18, y: 16, width: a.width, height: 24)
+        texs.frame = CGRect(x: s.width - 24 - t.width, y: 14, width: t.width, height: 28)
+        pdfs.frame = CGRect(x: texs.frame.minX - 10 - p.width, y: 14, width: p.width, height: 28)
+        let from = auto.frame.maxX + 12
+        counts.frame = CGRect(x: from, y: 19, width: max(0, pdfs.frame.minX - 18 - from), height: 18)
+        counts.isHidden = counts.frame.width < 70
+        let h = strip.wanted
+        strip.frame = CGRect(x: 0, y: s.height - h, width: s.width, height: h)
+        strip.isHidden = h == 0
+        paper.frame = CGRect(x: 0, y: 56, width: s.width, height: max(0, s.height - 56 - h))
     }
 
     private func placeSide(_ s: CGSize) {
@@ -156,31 +148,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         move.frame = CGRect(x: 42, y: s.height - 30, width: min(move.intrinsicContentSize.width, s.width - 50), height: 22)
     }
 
-    func splitView(_ v: NSSplitView, constrainMinCoordinate p: CGFloat, ofSubviewAt i: Int) -> CGFloat { i == 0 ? 210 : split.subviews[0].frame.width + 300 }
-    func splitView(_ v: NSSplitView, constrainMaxCoordinate p: CGFloat, ofSubviewAt i: Int) -> CGFloat { i == 0 ? 360 : v.bounds.width - 260 }
+    func splitView(_ v: NSSplitView, constrainMinCoordinate p: CGFloat, ofSubviewAt i: Int) -> CGFloat { 210 }
+    func splitView(_ v: NSSplitView, constrainMaxCoordinate p: CGFloat, ofSubviewAt i: Int) -> CGFloat { 360 }
 
     private func listen() {
         editor.onEdit = { [weak self] in self?.edited() }
-        editor.onCaret = { [weak self] in self?.follow() }
+        editor.onCaret = { [weak self] in self?.set() }
         editor.titles = { [weak self] in self.map { s in s.titles.values.filter { $0.id != s.now }.map(\.title) } ?? [] }
         editor.takePicture = { [weak self] d, name, ext in
             guard let self else { return nil }
             do { return try store.picture(d, name, ext) } catch { strip.say("That picture could not be kept: \(error.localizedDescription)"); return nil }
         }
-        paper.onPlace = { [weak self] byte in
-            guard let self, let at = Range(NSRange(location: 0, length: editor.text.length), in: editor.string) else { return }
-            let utf8 = editor.string.utf8
-            guard let i = utf8.index(at.lowerBound, offsetBy: byte, limitedBy: utf8.endIndex) else { return }
-            let r = NSRange(location: i.utf16Offset(in: editor.string), length: 0)
-            window.makeFirstResponder(editor)
-            editor.setSelectedRange(r)
-            editor.scrollRangeToVisible(r)
-        }
-        paper.onLink = { [weak self] in self?.followLink($0) }
-        paper.tip = { [weak self] i in
+        editor.onLink = { [weak self] in self?.followLink($0) }
+        editor.link = { [weak self] i in
             guard let self, facts.links.indices.contains(i - 1) else { return nil }
-            let l = facts.links[i - 1]
-            return l.kind == "web" ? l.to : l.id == 0 ? "\(l.to) is not written yet. Press to start it." : l.kind == "found" ? "Its title stands in your text. Press to open it." : "Open \(titles[l.id]?.title ?? l.to)"
+            let l = facts.links[i - 1], found = l.kind == "found"
+            return (l.kind == "web" ? l.to : l.id == 0 ? "\(l.to) is not written yet. Press to start it." : found ? "The title of another note. Press with Command to open it." : "Open \(titles[l.id]?.title ?? l.to)", found)
         }
         paper.picture = { [weak self] in self?.pictures[$0] }
         list.onPick = { [weak self] id in self?.open(id) }
@@ -289,7 +272,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard store.notes[id]?.pending != true else {
             editor.open("")
             editor.isEditable = false
-            state.stringValue = "still coming from iCloud"
+            state = "still coming from iCloud"
             set()
             return
         }
@@ -301,7 +284,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             editor.open(t?.text ?? "")
             set()
             named = facts.title
-            state.stringValue = ""
+            state = ""
             relate()
             UserDefaults.standard.set(store.notes[id]?.name, forKey: "open")
         }
@@ -339,7 +322,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard now != nil else { return }
         dirty = true
         set()
-        state.stringValue = ""
+        state = ""
         saver?.invalidate()
         saver = .scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.save() }
         pauser?.invalidate()
@@ -356,31 +339,43 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             guard let self else { return }
             saving -= 1
             switch r {
-            case .done(let p): if now == id { seen = p; if !dirty { state.stringValue = "saved" } }
+            case .done(let p): if now == id { seen = p; if !dirty { state = "saved" } }
             case .empty: break
             case .failed(let why):
                 strip.say("\(titles[id]?.title ?? "This note") could not be saved: \(why)")
-                if now == id { dirty = true; state.stringValue = "not saved" }
+                if now == id { dirty = true; state = "not saved" }
             }
         }
         shelf.change(put: [(id, store.notes[id]?.name ?? "Untitled", text)]) { [weak self] in self?.learn($0) }
     }
 
-    /// Sets the note and shows its pages.
+    /// Sets the note and shows its pages, with the marks around the caret.
     private func set() {
         let t0 = DispatchTime.now().uptimeNanoseconds
-        let text = editor.string
-        var n = desk.set(now ?? 0, text)
+        var n = desk.show(now ?? 0, editor.bytes, caret: editor.focus)
         facts = desk.facts
-        if fetch() { n = desk.set(now ?? 0, text); facts = desk.facts }
+        if fetch() { n = desk.show(now ?? 0, editor.bytes, caret: editor.focus); facts = desk.facts }
         paper.show(n)
-        follow()
-        counts.stringValue = "\(facts.words) \(facts.words == 1 ? "word" : "words"), \(facts.pages) \(facts.pages == 1 ? "page" : "pages")"
-        if let t = facts.troubles.first { counts.stringValue = "check the math: \(t.text)"; counts.textColor = Ink.red } else { counts.textColor = Ink.dim }
+        editor.point()
+        count()
         guard App.watch else { return }
         paper.displayIfNeeded()
         took.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
         if took.count % 50 == 0 { let s = took.suffix(50).sorted(); FileHandle.standardError.write(Data(String(format: "50 keys: median %.2f ms, worst %.2f ms\n", s[25], s[49]).utf8)) }
+    }
+
+    private func count() {
+        let t = facts.troubles.first
+        counts.stringValue = now == nil ? "" : t.map { "check the math: \($0.text)" } ?? "\(facts.words) \(facts.words == 1 ? "word" : "words")" + (state.isEmpty ? "" : ", \(state)")
+        counts.textColor = t == nil ? Ink.dim : Ink.red
+    }
+
+    /// Lends the note as it is printed: every mark away, and numbered pages.
+    private func printed<T>(_ use: (Int) throws -> T) rethrows -> T {
+        defer { set() }
+        let n = desk.set(now ?? 0, editor.string)
+        facts = desk.facts
+        return try use(n)
     }
 
     /// Reads pictures the note shows for the first time. Only files of the notes folder are read, nothing from the net.
@@ -394,11 +389,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             got = true
         }
         return got
-    }
-
-    private func follow() {
-        guard now != nil else { return }
-        paper.follow(editor.text.substring(to: min(editor.selectedRange().location, editor.text.length)).utf8.count)
     }
 
     private func followLink(_ i: Int) {
@@ -423,7 +413,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         window.makeFirstResponder(editor)
         near = Shelf.Kin()
         if !text.isEmpty { dirty = true; set(); save() } else { set() }
-        state.stringValue = ""
+        state = ""
         listed(); list.seeChosen(); relate()
     }
 
@@ -434,61 +424,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         if suggests { suggest(all: false) }
     }
 
-    /// Lines that carry marks of their own, or stand inside code, math or a list item, are never touched.
-    private static let marked = try! NSRegularExpression(pattern: #"^\s*(#{1,6}\s|>|[-*+•]\s|\d{1,4}[.)]\s|\||\$\$|```|~~~|-{3,}|\[\^|\\\[|\\\]|!\[)|^\s{2,}"#)
-
-    /// Gives lines their marks. As somebody types, that is only the lines they just wrote and left.
+    /// Gives lines their marks. As somebody types, that is only what they wrote and left: the lines around the
+    /// caret, up to the nearest empty ones, are theirs.
     private func shape(all: Bool) {
-        let lines = editor.lines(), read = desk.guess(editor.string)
-        guard !lines.isEmpty, lines.count == read.count else { return }
-        let caret = editor.selectedRange().location
-        func open(_ i: Int) -> Bool {
-            let l = lines[i], own = caret >= l.range.location && caret <= NSMaxRange(l.range)
-            if App.marked.firstMatch(in: l.text, range: NSRange(location: 0, length: (l.text as NSString).length)) != nil || editor.inside(l.range) { return false }
-            return all || l.rough && !own && !editor.declined.contains(l.text.trimmingCharacters(in: .whitespaces))
+        let caret = editor.selectedRange().location, block = editor.block
+        let done = Form.edits(editor.text, editor.lines(), desk, caret: all ? nil : caret) { l in
+            if editor.inside(l.range) { return false }
+            return all || l.rough && NSIntersectionRange(l.range, block).length == 0 && !editor.declined.contains(l.text.trimmingCharacters(in: .whitespaces))
         }
-        var parts: [Range<Int>] = []
-        var i = 0
-        while i < lines.count {
-            guard open(i) else { i += 1; continue }
-            var k = i + 1
-            while k < lines.count, open(k) { k += 1 }
-            parts.append(i..<k)
-            i = k
-        }
-        var refused = false, did = 0
-        // From the last part to the first, so that places before a change stay right.
-        for part in parts.reversed() {
-            var end = part.upperBound
-            if !all {
-                // A line is left open while what follows could still tell what it is.
-                while end > part.lowerBound {
-                    let r = read[end - 1], after = lines.count - end, plain = r.kind == "paragraph" || r.kind == "more"
-                    let going = r.kind == "code" && caret == NSMaxRange(lines[end - 1].range) + 1
-                    if plain && after < 2 || r.sure < 60 && after < 3 || going { end -= 1 } else { break }
-                }
-            }
-            guard end > part.lowerBound else { continue }
-            let first = lines[part.lowerBound].range, r = NSRange(location: first.location, length: NSMaxRange(lines[end - 1].range) - first.location)
-            var plan = (part.lowerBound..<end).map { read[$0].kind }
-            // The first line may go on from the line above it.
-            var before = ""
-            if part.lowerBound > 0, NSMaxRange(lines[part.lowerBound - 1].range) + 1 == first.location {
-                let up = read[part.lowerBound - 1].kind, k = plan[0]
-                if k == "number", up == "number", let n = Int(lines[part.lowerBound - 1].text.trimmingCharacters(in: .whitespaces).prefix { $0.isNumber }) { plan[0] = "number \(n + 1)" }
-                if k != up && k != "more" || k == "paragraph" { before = "\n" }
-            }
-            guard let new = desk.shape(editor.text.substring(with: r), plan: plan.joined(separator: "\n")) else { refused = true; continue }
-            editor.settle(r)
-            guard new != editor.text.substring(with: r) else { continue }
-            let next = end < lines.count && NSMaxRange(r) + 1 == lines[end].range.location && read[end].kind != read[end - 1].kind && read[end].kind != "more"
-            editor.put(before + new + (next ? "\n" : ""), in: r, name: "Format")
-            did += 1
-        }
+        for r in done.seen { editor.settle(r) }
+        if !done.edits.isEmpty { editor.steady { for e in done.edits { editor.put(e.new, in: e.range, name: "Format") } } }
         guard all else { return }
-        let words = refused ? "Some lines were left as they are: marks would have changed a word." : did == 0 ? "Nothing to add: this note has its marks." : "Formatted. Every word is as you typed it."
+        let words = done.refused ? "Some lines were left as they are: marks would have changed a word." : done.edits.isEmpty ? "Nothing to add: this note has its marks." : "Formatted. Every word is as you typed it."
         let undo: () -> Void = { [weak self] in self?.editor.undoManager?.undo() }
-        if did > 0 { strip.say(words, ("undo", undo)) } else { strip.say(words) }
+        if !done.edits.isEmpty { strip.say(words, ("undo", undo)) } else { strip.say(words) }
     }
 
     private func suggest(all: Bool) {
@@ -514,7 +463,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     /// A formula as it would be set, or nil when it cannot be.
     private func picture(of i: Idea) -> Sheet? {
-        guard proof.set(1, "$\(i.latex)$") == 1, proof.facts.troubles.isEmpty else { return nil }
+        guard proof.show(1, Data("$\(i.latex)$".utf8), caret: nil) == 1, proof.facts.troubles.isEmpty else { return nil }
         let s = proof.page(0)
         return s.runs.isEmpty ? nil : s
     }
@@ -593,8 +542,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     @objc func larger(_ s: Any?) { paper.zoom *= 1.15 }
     @objc func smaller(_ s: Any?) { paper.zoom /= 1.15 }
     @objc func fits(_ s: Any?) { paper.zoom = 1 }
-    @objc func toggleSide(_ s: Any?) { side.isHidden.toggle(); split.adjustSubviews() }
-    @objc func togglePaper(_ s: Any?) { right.isHidden.toggle(); split.adjustSubviews() }
+    @objc func toggleSide(_ s: Any?) { side.isHidden.toggle(); split.adjustSubviews(); middle.needsLayout = true }
 
     private func target(_ s: Any?) -> UInt32? { if let i = s as? NSMenuItem, i.tag > 0 { return UInt32(i.tag) }; return now }
     @objc func finder(_ s: Any?) { if let id = target(s), let u = store.url(id) { NSWorkspace.shared.activateFileViewerSelecting([u]) } }
@@ -625,13 +573,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     @objc func savePDF(_ s: Any?) {
         ask("pdf") { [self] u in
-            do { try pdf(desk, pages: desk.set(now ?? 0, editor.string), title: title()) { self.pictures[$0] }.write(to: u); wrote(u) } catch { strip.say("The PDF could not be saved: \(error.localizedDescription)") }
+            do { try printed { n in try pdf(desk, pages: n, title: title()) { self.pictures[$0] }.write(to: u) }; wrote(u) } catch { strip.say("The PDF could not be saved: \(error.localizedDescription)") }
         }
     }
 
     @objc func saveTeX(_ s: Any?) {
         ask("tex") { [self] u in
-            do { try tex(to: u); wrote(u) } catch { strip.say("The LaTeX file could not be saved: \(error.localizedDescription)") }
+            do { try printed { _ in try tex(to: u) }; wrote(u) } catch { strip.say("The LaTeX file could not be saved: \(error.localizedDescription)") }
         }
     }
 
@@ -659,7 +607,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         case #selector(useIdea(_:)): return !ideas.isEmpty
         case #selector(savePDF(_:)), #selector(saveTeX(_:)), #selector(formatNote(_:)), #selector(finder(_:)), #selector(trash(_:)): return i.tag > 0 || now != nil
         case #selector(toggleSide(_:)): i.title = side.isHidden ? "Show Notes" : "Hide Notes"
-        case #selector(togglePaper(_:)): i.title = right.isHidden ? "Show Preview" : "Hide Preview"
         default: break
         }
         return true
@@ -684,7 +631,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         menu("Edit", [("Undo", Selector(("undo:")), "c z"), ("Redo", Selector(("redo:")), "cs z"), ("", nil, ""), ("Cut", #selector(NSText.cut(_:)), "c x"), ("Copy", #selector(NSText.copy(_:)), "c c"), ("Paste", #selector(NSText.paste(_:)), "c v"), ("Select All", #selector(NSText.selectAll(_:)), "c a"), ("", nil, ""), ("Search All Notes", #selector(findNotes(_:)), "cs o"), ("Find in This Note", #selector(NSTextView.performFindPanelAction(_:)), "c f")])
         bar.items.last?.submenu?.items.last?.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
         menu("Format", [("Format Note", #selector(formatNote(_:)), "cs f"), ("Format as I Type", #selector(toggleTyping(_:)), ""), ("", nil, ""), ("Suggest Formulas", #selector(toggleIdeas(_:)), ""), ("Use Suggested Formula", #selector(useIdea(_:)), "c \r")])
-        menu("View", [("Hide Notes", #selector(toggleSide(_:)), "tc s"), ("Hide Preview", #selector(togglePaper(_:)), "tc p"), ("", nil, ""), ("Larger Page", #selector(larger(_:)), "c +"), ("Smaller Page", #selector(smaller(_:)), "c -"), ("Page Fits Pane", #selector(fits(_:)), "c 0")])
+        menu("View", [("Hide Notes", #selector(toggleSide(_:)), "tc s"), ("", nil, ""), ("Larger Text", #selector(larger(_:)), "c +"), ("Smaller Text", #selector(smaller(_:)), "c -"), ("Normal Size", #selector(fits(_:)), "c 0")])
         menu("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "c m"), ("Zoom", #selector(NSWindow.performZoom(_:)), ""), ("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "tc f")])
         for t in ["Window"] { NSApp.windowsMenu = bar.items.first { $0.submenu?.title == t }?.submenu }
         return bar
@@ -713,7 +660,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     }
 }
 
-/// The three panes, parted by a thin line.
+/// The panes, parted by a thin line.
 final class Split: NSSplitView { override var dividerColor: NSColor { Ink.line } }
 
 /// The strip below the text: what happened, or a formula to take or leave.
@@ -760,14 +707,12 @@ final class Strip: NSView {
         onSize?()
     }
 
-    /// Where the formula stands on its sheet, and the paper it is shown on.
+    /// Where the formula stands on its sheet, and the room it is shown in.
     private var ink: CGRect {
         guard let s = idea?.sheet else { return .zero }
         var r = CGRect.null
         for n in s.runs { for p in n.places { r = r.union(CGRect(x: p.x, y: -p.y - CGFloat(n.size), width: CGFloat(n.size) * 0.62, height: CGFloat(n.size) * 1.35)) } }
         for b in s.bars { r = r.union(b.box) }
-        // The number of the page stands far below.
-        if let m = s.marks.first { r = r.intersection(CGRect(x: 0, y: m.top - 6, width: Sheet.size.width, height: m.bottom - m.top + 12)) }
         return r
     }
     private var paper: CGSize { let r = ink; let k = min(1.45, max(0.4, (bounds.width - 48) * 0.5 / max(r.width, 1))); return CGSize(width: r.width * k + 20, height: r.height * k + 10) }
@@ -798,12 +743,12 @@ final class Strip: NSView {
         guard let idea, let c = NSGraphicsContext.current?.cgContext else { return }
         let r = ink, p = paper, k = (p.width - 20) / max(r.width, 1)
         let sheet = CGRect(x: 28, y: ((h - p.height) / 2).rounded(), width: p.width, height: p.height)
-        c.setFillColor(gray: 1, alpha: 1); c.fill(sheet)
+        Ink.ground.setFill(); sheet.fill()
         c.saveGState()
         c.clip(to: sheet)
         c.translateBy(x: sheet.minX + 10 - r.minX * k, y: sheet.minY + 5 - r.minY * k)
         c.scaleBy(x: k, y: -k)
-        idea.sheet.draw(c, .paper) { _ in nil }
+        idea.sheet.draw(c, .screen) { _ in nil }
         c.restoreGState()
         let x = sheet.maxX + 14, wide = use.frame.minX - x - 12
         guard wide > 60 else { return }

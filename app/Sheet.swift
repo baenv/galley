@@ -28,17 +28,19 @@ struct Sheet {
     struct Bar { let box: CGRect, tone: UInt8 }
     struct Zone { let box: CGRect, link: Int }
     struct Picture { let box: CGRect, name: String }
-    struct Mark { let top: CGFloat, bottom: CGFloat, from: Int, to: Int }
-    var runs: [Run] = [], bars: [Bar] = [], zones: [Zone] = [], pictures: [Picture] = [], marks: [Mark] = []
+    var runs: [Run] = [], bars: [Bar] = [], zones: [Zone] = [], pictures: [Picture] = []
+    /// Where the text starts and ends.
+    var top: CGFloat = 0, bottom: CGFloat = 0
 
     init(_ d: Data) {
-        guard d.count >= 20 else { return }
+        guard d.count >= 24 else { return }
         d.withUnsafeBytes { p in
             var at = 0
             func u32() -> UInt32 { defer { at += 4 }; return p.loadUnaligned(fromByteOffset: at, as: UInt32.self) }
             func f32() -> CGFloat { CGFloat(Float(bitPattern: u32())) }
             func box() -> CGRect { let x = f32(), y = f32(), w = f32(), h = f32(); return CGRect(x: x, y: y, width: w, height: h) }
-            let n = (0..<5).map { _ in Int(u32()) }
+            let n = (0..<4).map { _ in Int(u32()) }
+            (top, bottom) = (f32(), f32())
             runs.reserveCapacity(n[0])
             for _ in 0..<n[0] {
                 let head = u32(), size = Float(bitPattern: u32()), y = f32(), count = Int(u32())
@@ -53,22 +55,21 @@ struct Sheet {
                 pictures.append(Picture(box: b, name: String(decoding: p[at..<at + count], as: UTF8.self)))
                 at += (count + 3) & ~3
             }
-            for _ in 0..<n[4] { let t = f32(), b = f32(); marks.append(Mark(top: t, bottom: b, from: Int(u32()), to: Int(u32()))) }
         }
     }
 
-    /// What the links look like: in the preview they can be told apart, on paper all text is black.
+    /// Light ink on the dark ground of the app, or black on white paper.
     enum Look { case screen, paper }
 
-    private static let tones: [CGColor] = [
-        CGColor(gray: 0, alpha: 1), CGColor(srgbRed: 0.08, green: 0.25, blue: 0.55, alpha: 1), CGColor(srgbRed: 0.64, green: 0.08, blue: 0.16, alpha: 1),
-        CGColor(gray: 0, alpha: 1), CGColor(gray: 0.45, alpha: 1), CGColor(srgbRed: 0.86, green: 0.12, blue: 0.23, alpha: 1),
-    ]
+    private static func ink(_ n: Int) -> CGColor { CGColor(srgbRed: CGFloat(n >> 16) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1) }
+    /// Text, web address, link, found link, link to no note, mistake, source, marks.
+    private static let tones: [CGColor] = [0xE4E4E4, 0xFF9AA8, 0xFF4057, 0xE4E4E4, 0xA2A2A2, 0xFF4057, 0xF54860, 0x808080].map(ink)
+    private static let black = CGColor(gray: 0, alpha: 1)
 
     /// Draws the page into a context whose origin is the page's top left corner, y up, in TeX points.
     func draw(_ c: CGContext, _ look: Look, picture: (String) -> CGImage?) {
         c.setShouldSmoothFonts(false)
-        func ink(_ tone: UInt8) { c.setFillColor(look == .paper && tone != 5 ? Sheet.tones[0] : Sheet.tones[min(Int(tone), 5)]) }
+        func ink(_ tone: UInt8) { c.setFillColor(look == .paper ? (tone == 5 ? Sheet.tones[5] : Sheet.black) : Sheet.tones[min(Int(tone), 7)]) }
         for q in pictures { if let i = picture(q.name) { c.draw(i, in: CGRect(x: q.box.minX, y: -q.box.maxY, width: q.box.width, height: q.box.height)) } }
         for b in bars { ink(b.tone); c.fill(CGRect(x: b.box.minX, y: -b.box.maxY, width: b.box.width, height: b.box.height)) }
         c.textMatrix = .identity
@@ -83,7 +84,7 @@ struct Sheet {
         }
         guard look == .screen else { return }
         // A title that was found in the text gets a dotted line below.
-        c.setStrokeColor(CGColor(srgbRed: 0.64, green: 0.08, blue: 0.16, alpha: 0.8))
+        c.setStrokeColor(Sheet.tones[2])
         c.setLineWidth(0.5)
         c.setLineDash(phase: 0, lengths: [1, 1.6])
         for r in runs where r.tone == 3 {
@@ -111,7 +112,7 @@ struct Sheet {
     }
 }
 
-/// A note as a PDF file: the very pages of the preview, with links that work.
+/// A note as a PDF file, black on white, with links that work. The desk holds the note as it is printed.
 func pdf(_ desk: Desk, pages: Int, title: String, picture: (String) -> CGImage?) -> Data {
     let out = NSMutableData()
     var box = CGRect(x: 0, y: 0, width: Sheet.size.width * Sheet.point, height: Sheet.size.height * Sheet.point)

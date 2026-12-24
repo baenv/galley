@@ -4,7 +4,7 @@ const MESSY: str = "Lecture 4 Eigenvalues\nwhat they are\nan eigenvector keeps i
 
 test "a plan only adds marks" {
     let t = shaped(MESSY, "title\nheading\nparagraph\nmore\nheading\nbullet\nbullet\ncode\ncode\n\neigenvector\nmatrix") ?? "refused"
-    assert t == "# Lecture 4 Eigenvalues\n\n## what they are\n\nan **eigenvector** keeps its direction\nwhen the **matrix** acts on it\n\n## uses\n\n- stability of systems\n- 3 kinds of pagerank\n\n```\nnp.linalg.eig(A)\nprint(x)\n```"
+    assert t == "# Lecture 4 Eigenvalues\n\n## what they are\n\nan **eigenvector** keeps its direction when the **matrix** acts on it\n\n## uses\n\n- stability of systems\n- 3 kinds of pagerank\n\n```\nnp.linalg.eig(A)\nprint(x)\n```"
     // Shaping again with the same plan changes nothing that has a mark.
     assert shaped("- a\n- b\n2 apples\n3 pears", "bullet\nbullet\nnumber\nnumber") == .Some("- a\n- b\n\n1. 2 apples\n2. 3 pears")
 }

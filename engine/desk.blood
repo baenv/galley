@@ -7,6 +7,8 @@ pub struct Desk {
     priv fonts: Vec<Fonts>
     names: Names
     note: Note
+    /// What the note was read from.
+    source: std.bytes.Bytes
     book: Book
     out: std.bytes.Bytes
 }
@@ -33,7 +35,7 @@ pub struct Facts { title: str, pages: u64, words: u64, fresh: u64, outline: Vec<
 pub fn Desk.new() -> Desk {
     let blank: Vec<Face> = []
     for _ in 0..FACES { blank.push(Face.blank()) }
-    Desk { faces: blank, math: .None, patterns: std.bytes.Bytes.new(), exceptions: std.bytes.Bytes.new(), fonts: [], names: Names.none(), note: Note.read(b"", Names.none(), 0), book: Book.new(), out: std.bytes.Bytes.new() }
+    Desk { faces: blank, math: .None, patterns: std.bytes.Bytes.new(), exceptions: std.bytes.Bytes.new(), fonts: [], names: Names.none(), note: Note.read(b"", Names.none(), 0), source: std.bytes.Bytes.new(), book: Book.new(), out: std.bytes.Bytes.new() }
 }
 
 /// Takes in one font file; false when it cannot be read.
@@ -80,9 +82,15 @@ pub fn Desk.know(mut d: Desk, list: str) {
     d.names = Names.build(titles, ids, spoken)
 }
 
-/// Reads and sets a note; answers how many pages it has.
-pub fn Desk.set(mut d: Desk, id: u32, source: [u8]) -> u64 {
-    d.note = Note.read(source, d.names, id)
+/// Reads and sets a note as it is printed; answers how many pages it has.
+pub fn Desk.set(mut d: Desk, id: u32, source: [u8]) -> u64 { d.show(id, source, NONE, false) }
+
+/// Reads and sets a note with a caret at byte `caret`, or NONE; `screen` as it is worked on rather than printed.
+pub fn Desk.show(mut d: Desk, id: u32, source: [u8], caret: u64, screen: bool) -> u64 {
+    d.source.clear()
+    d.source.push_bytes(source)
+    d.note = Note.read_at(source, d.names, id, caret)
+    d.book.screen = screen
     for f in d.fonts { d.book.set(f, d.note) }
     d.book.pages.len()
 }
@@ -114,3 +122,35 @@ pub fn Desk.facts(d: Desk) -> Facts {
 
 /// Leaves a value as JSON for the app to fetch.
 pub fn Desk.tell<T: std.Json>(mut d: Desk, v: T) { d.out.clear(); d.out.push_str(std.json.encode(v)) }
+
+// What the caret needs to know. The note is not read again, so these are cheap.
+
+pub fn Desk.tell_caret(mut d: Desk, at: u64) {
+    d.out.clear()
+    for f in d.fonts {
+        if d.book.caret(f, d.note, d.source.view_of(), at) is .Some(c) {
+            d.out.push_u32_le(c.page.to_u32())
+            push_f32(mut d.out, c.x)
+            push_f32(mut d.out, c.top)
+            push_f32(mut d.out, c.bottom)
+        }
+    }
+}
+
+pub fn Desk.tell_patches(mut d: Desk, from: u64, to: u64) {
+    d.out.clear()
+    for f in d.fonts { for q in d.book.patches(f, d.note, from, to) { d.out.push_u32_le(q.page.to_u32()); push_box(mut d.out, q.x, q.y, q.w, q.h) } }
+}
+
+pub fn Desk.hit(d: Desk, page: u64, x: f32, y: f32) -> u64 {
+    for f in d.fonts { return d.book.hit(f, d.note, d.source.view_of(), page, x, y) }
+    0
+}
+
+pub fn Desk.step(d: Desk, at: u64, down: bool, x: f32) -> u64 {
+    for f in d.fonts { return d.book.step(f, d.note, d.source.view_of(), at, down, x) }
+    at
+}
+
+pub fn Desk.edge(d: Desk, at: u64, end: bool) -> u64 { d.book.edge(d.note, d.source.view_of(), at, end) }
+pub fn Desk.snap(d: Desk, at: u64) -> u64 { d.book.snap(d.note, d.source.view_of(), at) }

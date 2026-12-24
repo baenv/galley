@@ -1,15 +1,25 @@
 namespace galley
 
 /// A note as a line of marks, so a test can say what was read.
-priv fn read_as(s: str, names: Names) -> str {
-    let n = Note.read(std.bytes.of_str(s), names, 99)
+priv fn read_as(s: str, names: Names) -> str { read_with(s, names, NONE) }
+
+/// The same with a caret where "^^" stands in the text.
+priv fn read_by(s: str) -> str {
+    let at: u64 = 0
+    let t = std.bytes.of_str(s)
+    while !starts(t, at, b"^^") { at += 1 }
+    read_with(s.replace("^^", ""), Names.none(), at)
+}
+
+priv fn read_with(s: str, names: Names, caret: u64) -> str {
+    let n = Note.read_at(std.bytes.of_str(s), names, 99, caret)
     let out = std.bytes.Bytes.new()
     if n.title.len() > 0 { out.push_str("<${n.title}>") }
     for b in n.blocks {
         out.push_str(match b.kind {
             .Title => "T", .Head => "H${b.level}", .Para => "P", .Code => "C", .Rule => "R"
             .OpenQuote => "Q{", .CloseQuote => "}", .OpenList => if b.tight { "l{" } else { "L{" }, .CloseList => "}"
-            .Item => "I${b.level}", .CloseItem => ";", .Table => "Tab${b.level}x${b.count}", .Cell => "c", .Foot => "F${b.number}"
+            .Item => "I${b.level}", .CloseItem => ";", .Table => "Tab${b.level}x${b.count}", .Cell => "c", .Foot => "F${b.number}", .Raw => "S", .Blank => "B${b.level}", .Gap => if b.level == 1 { "+" } else { "" }
         })
         if b.kind is .Table || b.count == 0 { continue }
         out.push_byte('(')
@@ -26,7 +36,7 @@ priv fn read_as(s: str, names: Names) -> str {
                 .Display => { out.push_str("[["); out.push_bytes(n.text.view_of()[p.from..p.to]); out.push_str("]]") }
                 .Break => out.push_byte('/'),
                 .Foot => out.push_str("#${p.from}"),
-                .Image => out.push_str("img")
+                .Image => out.push_str("img"), .Mark => out.push_str("MARK")
             }
             out.push_byte('|')
         }
@@ -37,7 +47,7 @@ priv fn read_as(s: str, names: Names) -> str {
 
 test "blocks and pieces" {
     let no = Names.none()
-    assert read_as("# On *Light*\n\nIt is **bold *both* on**\nnow.", no) == "<On Light>T(On |^2Light|)P(It is |^1bold |^3both|^1 on| now.|)"
+    assert read_as("# On *Light*\n\nIt is **bold *both* on**\nnow.", no) == "<On Light>T(On |^2Light|)P(It is |^1bold |^3both|^1 on|/|now.|)"
     assert read_as("## A\n### B\ntext", no) == "H1(A|)H2(B|)P(text|)"
     assert read_as("- a\n- [x] b\n  1. c", no) == "l{I0P(a|);I2P(b|)l{I0P(c|);};}"
     assert read_as("> q\n\n---\n\n    code", no) == "Q{P(q|)}RC(^4code\n|)"
@@ -56,4 +66,44 @@ test "footnotes are numbered as they are met" {
 test "titles in the text become links once" {
     let names = Names.build(["Fourier series", "Heat"], [3, 4], [true, true])
     assert read_as("# Heat\nA fourier series is a Fourier series. [[heat|Warm]] `heat` heat", names) == "<Heat>T(Heat|)P(A |~fourier series| is a Fourier series. |!Warm| |^4heat| heat|)"
+}
+
+test "marks show only by the caret" {
+    assert read_by("It is **bo^^ld** and *not*") == "P(It is |^32**|^1bold|^32**| and |^2not|)"
+    assert read_by("It is **bold**^^ and") == "P(It is |^32**|^1bold|^32**| and|)"
+    assert read_by("It is **bold** ^^and") == "P(It is |^1bold| and|)"
+    assert read_by("***a^^***") == "P(^32***|^3a|^32***|)" || read_by("***a^^***") == "P(^32*|^34**|^3a|^34**|^32*|)"
+    assert read_by("See [a^^](http://b.c).") == "P(See |^32[|@a|^32](http://b.c)|.|)"
+    assert read_by("Use `x^^`.") == "P(Use |^32`|^4x|^32`|.|)"
+    assert read_by("5 \\*^^ 3") == "P(5 |^32\\|* 3|)"
+    assert read_by("Take $$x^^$$ now") == "P(Take |^16$$x$$| now|)"
+    assert read_by("See [[A^^|b]].") == "P(See |^32[[A||?b|^32]]|.|)"
+    assert read_by("## He^^ad\n\ntext") == "H1(^32## |Head|)P(text|)"
+    assert read_by("# He^^ad") == "<Head>T(^32# |Head|)"
+}
+
+test "a caret always has a line to stand on" {
+    assert read_by("a\n^^") == "P(a|)B0"
+    assert read_by("a\n\n^^") == "P(a|)B1"
+    assert read_by("a\n\n^^\n\nb") == "P(a|)++P(b|)"
+    assert read_by("^^") == "B1"
+    assert read_by("- a\n- ^^") == "l{I0P(a|);I0B0;}"
+    assert read_by("a\n\n--^^-\n\nb") == "P(a|)S(^16---|)P(b|)"
+    assert read_by("a\n\n```\nx^^\n```\n") == "P(a|)S(^16```\nx\n```|)"
+    assert read_by("|a|b|\n|-|-|\n|1^^|2|\n\nc") == "S(^16|a|b|\n|-|-|\n|1|2||)P(c|)"
+    assert read_by("a\n\n<!-- n^^o -->\n\nb") == "P(a|)S(^16<!-- no -->|)P(b|)"
+}
+
+test "a dash under a line starts a list, not a heading" {
+    assert read_as("Buy\n-", Names.none()) == "P(Buy|/|-|)"
+    assert read_as("Buy\n- milk", Names.none()) == "P(Buy|)l{I0P(milk|);}"
+    assert read_as("Buy\n---", Names.none()) == "H1(Buy|)"
+}
+
+test "only lines that a person broke stay broken" {
+    let wrapped = "The reader meets ordinary language first, and the page should look\nsettled before a single formula is read, whatever the width of the\ncolumn may be in the end, or whoever it is that comes to read the\nnote."
+    assert !read_as(wrapped, Names.none()).contains("/")
+    assert read_as("The heat equation\nu is temperature", Names.none()) == "P(The heat equation|/|u is temperature|)"
+    // A long line that was ended with Return is not a line that an editor broke.
+    assert read_as("This line is a good deal longer than sixty letters and has no stop\nand this one goes on", Names.none()).contains("/")
 }

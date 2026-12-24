@@ -2,16 +2,16 @@
 /// all places in TeX points from the page's top left corner.
 namespace galley
 
-/// The head holds five u32 counts: runs, bars, zones, pictures, marks. Then come, in that order:
+/// The head holds four u32 counts: runs, bars, zones, pictures; then where the text starts and ends, f32.
+/// Then come, in that order:
 /// run: face u8, tone u8, 0 u16, size f32, baseline f32, count u32, glyphs u32 x count, places f32 x count.
 /// bar: x, y, w, h f32, tone u32. zone: x, y, w, h f32, link u32 (from 1).
 /// picture: x, y, w, h f32, name's length u32, name, zeros up to a multiple of four.
-/// mark: top, bottom f32, source from, to u32; one for each line that came from the source.
 pub fn Book.sheet(b: Book, n: Note, page: u64, mut out: std.bytes.Bytes) {
     out.clear()
     if page >= b.pages.len() { return }
-    let counts: [u32; 5] = [0; 5]
-    for _ in 0..20 { out.push_byte(0) }
+    let counts: [u32; 6] = [0; 6]
+    for _ in 0..24 { out.push_byte(0) }
     for l in b.pages[page].lines {
         let s = b.slabs[l.slab.to_u64()]
         let line = s.lines[l.line.to_u64()]
@@ -55,34 +55,38 @@ pub fn Book.sheet(b: Book, n: Note, page: u64, mut out: std.bytes.Bytes) {
     }
     for l in b.pages[page].lines {
         let s = b.slabs[l.slab.to_u64()]
-        // A line with a picture holds it by its height; the first such line of a slab has the first picture.
-        for q in s.pictures {
-            if s.lines[l.line.to_u64()].height < q.h { continue }
-            push_box(mut out, LEFT + l.x + q.x, l.y - q.h, q.w, q.h)
-            let name = n.text.view_of()[q.from.to_u64()..q.to.to_u64()]
+        let line = s.lines[l.line.to_u64()]
+        for k in line.pictures.to_u64()..(line.pictures + line.picture_count).to_u64() {
+            let q = s.pictures[k]
+            push_box(mut out, LEFT + l.x + q.x, l.y - q.y - q.h, q.w, q.h)
+            let p = n.pieces[(l.root.first + q.piece - 1).to_u64()]
+            let name = n.text.view_of()[p.from..p.to]
             out.push_u32_le(name.len().to_u32())
             out.push_bytes(name)
             while out.len() % 4 != 0 { out.push_byte(0) }
             counts[3] += 1
         }
     }
-    for l in b.pages[page].lines {
-        if l.src.to <= l.src.from { continue }
-        push_f32(mut out, l.y - l.height)
-        push_f32(mut out, l.y + l.depth)
-        out.push_u32_le(l.src.from.to_u32())
-        out.push_u32_le(l.src.to.to_u32())
-        counts[4] += 1
-    }
-    let head = out.slice_mut(0, 20)
-    for i in 0..5 { for k in 0..4 { head[i * 4 + k] = (counts[i] >> (k * 8).to_u32()).to_u8() } }
+    let (top, bottom) = b.extent(page)
+    counts[4] = top.to_bits()
+    counts[5] = bottom.to_bits()
+    let head = out.slice_mut(0, 24)
+    for i in 0..6 { for k in 0..4 { head[i * 4 + k] = (counts[i] >> (k * 8).to_u32()).to_u8() } }
 }
 
-priv fn push_f32(mut out: std.bytes.Bytes, v: f32) { out.push_u32_le(v.to_bits()) }
+pub fn push_f32(mut out: std.bytes.Bytes, v: f32) { out.push_u32_le(v.to_bits()) }
 
-priv fn push_box(mut out: std.bytes.Bytes, x: f32, y: f32, w: f32, h: f32) {
+pub fn push_box(mut out: std.bytes.Bytes, x: f32, y: f32, w: f32, h: f32) {
     push_f32(mut out, x)
     push_f32(mut out, y)
     push_f32(mut out, w)
     push_f32(mut out, h)
+}
+
+/// Where a page's text starts and ends.
+pub fn Book.extent(b: Book, page: u64) -> (f32, f32) {
+    if page >= b.pages.len() || b.pages[page].lines.len() == 0 { return (TOP, TOP) }
+    let (top, bottom): (f32, f32) = (PAGE_HEIGHT, 0.0)
+    for l in b.pages[page].lines { top = std.num.min(top, l.y - l.height); bottom = std.num.max(bottom, l.y + l.depth) }
+    (top, bottom)
 }

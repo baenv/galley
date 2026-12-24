@@ -76,7 +76,8 @@ pub fn shape(source: str, plan: str) -> str {
             'N' => { count = if line <= counts.len() && counts[line - 1] > 0 { counts[line - 1] } else { count + 1 }; out.push_str("$count. ") }
             'Q' => out.push_str("> "),
             'C' | 'K' => out.push_bytes(s[at..t.from]),
-            'M' => if last == 'Q' { out.push_str("> ") } else if last == 'B' || last == 'N' { out.push_str("  ") },
+            // The same paragraph: a line of its own would be shown as one.
+            'M' => { let keep = out.len() - 1; out.truncate(keep); out.push_byte(' ') }
             _ => {}
         }
         if kind == 'P' || kind == 'M' || kind == 'B' || kind == 'N' || kind == 'Q' { embolden(mut out, body, p, mut bold) }

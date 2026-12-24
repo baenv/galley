@@ -1,0 +1,285 @@
+/// What somebody asks for in the box below the page. A request is carried out here only when every word of
+/// it is understood; all others are for Claude.
+namespace galley
+
+/// `kind` is format, twins, merge, find, open, undo, help, or other. `about` is this, all, or the words that
+/// say which notes.
+@derive(std.Json, Eq)
+pub struct Wish { kind: str, about: str }
+
+/// Words that ask nicely and say nothing.
+const POLITE: str = "please pls can could would will you just now hey hi galley lets let us i want need like to me for kindly go ahead and"
+/// Words between what to do and to what.
+const LEADS: str = "my our note notes about on of regarding called named titled mentioning that those are is mention mentions says say up together with into one single in from the them"
+const EVERY: str = "all every everything everywhere"
+const HERE: str = "this it that here current open"
+
+priv struct Word { text: str, from: u64, to: u64 }
+
+priv fn Word.one(w: Word, of: str) -> bool { is_one(std.bytes.of_str(w.text), of) }
+
+/// Reads a request.
+pub fn wish(ask: str) -> Wish {
+    let other = Wish { kind: "other", about: "" }
+    let t = std.bytes.of_str(ask)
+    let words: Vec<Word> = []
+    each_word(t) { w, from, to => words.push(Word { text: w.clone(), from, to }) }
+    let at: u64 = 0
+    while at < words.len() && words[at].one(POLITE) { at += 1 }
+    if at == words.len() { return other }
+    let first = words[at].text.clone()
+    let left = words.len() - at
+    if left == 1 && (first == "undo" || first == "revert") || left == 2 && first == "undo" && words[at + 1].one(HERE) { return Wish { kind: "undo", about: "" } }
+    if left == 1 && first == "help" || (folded(t).to_str() ?? "").starts_with("what can you do") || (folded(t).to_str() ?? "").starts_with("what can i ask") { return Wish { kind: "help", about: "" } }
+    // Duplicates are asked for in many ways, all with one of these words.
+    let twins = words[at..words.len()].any { w => w.one("duplicate duplicates duplicated dedup dedupe deduplicate dedups repeats") }
+    if twins {
+        let about = "all"
+        for w in words[at..words.len()] {
+            if w.one("this current open") { about = "this" }
+            let known = w.one(POLITE) || w.one(LEADS) || w.one(EVERY) || w.one(HERE) || w.one("duplicate duplicates duplicated dedup dedupe deduplicate dedups repeats find show remove delete list check any there do have get rid which what clean paragraphs paragraph lines text same a")
+            if !known { return other }
+        }
+        return Wish { kind: "twins", about }
+    }
+    let kind = match first {
+        "format" | "reformat" | "typeset" => "format"
+        "combine" | "merge" | "aggregate" | "join" | "collect" => "merge"
+        "find" | "search" => "find"
+        "open" => "open"
+        _ => return other
+    }
+    at += 1
+    // Up to the words that say which notes.
+    let (every, here, led) = (false, false, false)
+    while at < words.len() {
+        let w = words[at]
+        if w.one(EVERY) { every = true } else if w.one("this it current") && kind != "find" { here = true } else if w.one("about on regarding called named titled mentioning") { led = true; at += 1; break } else if !w.one(LEADS) && !w.one("for") { break }
+        at += 1
+    }
+    if at == words.len() {
+        if every { return Wish { kind, about: "all" } }
+        if (kind == "format") && (here || !led) { return Wish { kind, about: "this" } }
+        return other
+    }
+    if every && !led || here && kind != "merge" { return other }
+    // "The" belongs to a title more often than not.
+    if words[at - 1].text == "the" { at -= 1 }
+    let last = words.len()
+    while last > at + 1 && words[last - 1].one("note notes please together now") { last -= 1 }
+    // Something more to do is more than is done here.
+    for w in words[at..last] { if w.one("then them it but also instead without so because fix translate rewrite summarize summarise shorten explain") { return other } }
+    let about = ask[words[at].from..words[last - 1].to].clone()
+    if here { about = "this, $about" }
+    Wish { kind, about }
+}
+
+@derive(std.Json, Eq)
+pub struct Meant { id: u32, title: str }
+
+/// The notes that a request is about: those it names by title, or else those with all of its words.
+pub fn Shelf.meant(mut s: Shelf, about: str, now: u32) -> Vec<Meant> {
+    s.settle()
+    let out: Vec<Meant> = []
+    if about == "all" { for d in s.docs { out.push(Meant { id: d.id, title: d.title.clone() }) }; return out }
+    let ids: Vec<u32> = []
+    if about == "this" { ids.push(now) }
+    else if s.names.find(std.bytes.of_str(about)) is .Some(id) { ids.push(id) }
+    else {
+        // Titles with "and", "with" or a comma between them. One that is none ends it.
+        let list = std.text.replace(std.text.replace(about, " and ", ","), " with ", ",")
+        let good = true
+        for part in std.text.split(list, ",") {
+            let p = std.text.trim(part)
+            if p.len() == 0 { continue }
+            let id: Option<u32> = if p == "this" { .Some(now) } else { s.names.find(std.bytes.of_str(p)) }
+            if id is .Some(i) { if !ids.contains(i) { ids.push(i) } } else { good = false }
+        }
+        if !good {
+            ids.clear()
+            let words: Vec<str> = []
+            each_word(std.bytes.of_str(about)) { w, _, _ => if !is_one(std.bytes.of_str(w), COMMON) && !words.contains(stem(w)) { words.push(stem(w)) } }
+            if words.len() == 0 { return out }
+            // The ones a search would put first come first.
+            for h in s.search("$about ", s.docs.len()) {
+                let p = (s.place.get_cloned(h.id) ?? continue).to_u64()
+                let all = words.all { w => s.terms.get_cloned(w) is .Some(t) && s.docs[p].terms.any { x => x.0 == t } }
+                if all { ids.push(h.id) }
+            }
+        }
+    }
+    for id in ids { if s.place.get_cloned(id) is .Some(p) { out.push(Meant { id, title: s.docs[p.to_u64()].title.clone() }) } }
+    out
+}
+
+/// Two notes that say the same. `kind` is same, inside when all of `less` stands in `more`, or close;
+/// `share` is how much of `less` stands in `more`, in hundredths.
+@derive(std.Json, Eq)
+pub struct Twin { more: u32, less: u32, kind: str, share: u64 }
+
+/// How many words stand in a row in a shingle.
+const ROW: u64 = 5
+
+/// The runs of words of a text, each as a number, without repeats.
+priv fn shingles(text: str) -> Vec<u64> {
+    let words: Vec<u64> = []
+    each_word(std.bytes.of_str(text)) { w, _, _ =>
+        let h: u64 = 14695981039346656037
+        for b in std.bytes.of_str(w) { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+        words.push(h)
+    }
+    let out: Vec<u64> = []
+    if words.len() == 0 { return out }
+    let row = std.num.min(ROW, words.len())
+    for i in 0..words.len() - row + 1 {
+        let h: u64 = 14695981039346656037
+        for k in i..i + row { h = (h ^ words[k]).wrapping_mul(1099511628211) }
+        out.push(h)
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// Notes that say the same as another, by the runs of five words they share. Every pair is counted, not guessed.
+pub fn Shelf.twins(s: Shelf) -> Vec<Twin> {
+    let runs = [shingles(d.text) for d in s.docs]
+    let holders: Map<u64, Vec<u32>> = Map.new()
+    let shared: Map<u64, u32> = Map.new()
+    for d in 0..runs.len() {
+        for r in runs[d] {
+            let had = holders.get_cloned(r) ?? []
+            // What stands in very many notes is a form, and says nothing.
+            if had.len() < 40 { for e in had { let pair = e.to_u64() << 32 | d; shared.insert(pair, (shared.get_cloned(pair) ?? 0) + 1) } }
+            had.push(d.to_u32())
+            holders.insert(r, had)
+        }
+    }
+    let out: Vec<Twin> = []
+    for (pair, n) in shared.into_entries() {
+        let (a, b) = (pair >> 32, pair & 0xFFFF_FFFF)
+        let (more, less) = if runs[a].len() >= runs[b].len() { (a, b) } else { (b, a) }
+        let (big, small) = (runs[more].len(), runs[less].len())
+        let share = n.to_u64() * 100 / small
+        if share < 50 { continue }
+        let kind = if n.to_u64() == small && small == big { "same" } else if share >= 95 { "inside" } else { "close" }
+        out.push(Twin { more: s.docs[more].id, less: s.docs[less].id, kind, share })
+    }
+    out.sort_by { a, b => if a.share != b.share { b.share.cmp(a.share) } else { (a.more.to_u64() << 32 | a.less.to_u64()).cmp(b.more.to_u64() << 32 | b.less.to_u64()) } }
+    out
+}
+
+/// One note made of several. `left` counts the paragraphs that stood twice and stand once now.
+@derive(std.Json)
+pub struct Whole { text: str, left: u64 }
+
+/// A stretch of a source between empty lines: a heading of a level, code or math as a whole, or text.
+priv struct Part { from: u64, to: u64, head: u64 = 0, fixed: bool = false }
+
+priv fn parts(t: [u8]) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let at: u64 = 0
+    // The lines at the very top between two "---" say who and when, and belong to the note as a file.
+    if starts(t, 0, b"---\n") {
+        let k: u64 = 4
+        while k < t.len() {
+            let end = line_end(t, k)
+            if slice_str(t, trim(t, k, end)) == "---" { at = std.num.min(end + 1, t.len()); break }
+            if t[k] == '#' { break }
+            k = end + 1
+        }
+    }
+    let open: Option<Part> = .None
+    let fence: Option<[u8]> = .None
+    while at < t.len() {
+        let end = line_end(t, at)
+        let w = trim(t, at, end)
+        let line = t[w.from..w.to]
+        if fence is .Some(f) {
+            if open is .Some(p) { open = .Some(Part { from: p.from, to: end, fixed: true }) }
+            if starts(line, 0, f) || f[0] == '$' && line.len() >= 2 && line[line.len() - 1] == '$' && line[line.len() - 2] == '$' { fence = .None; if open is .Some(p) { out.push(p) }; open = .None }
+            at = end + 1
+            continue
+        }
+        let marks: u64 = 0
+        while marks < line.len() && line[marks] == '#' { marks += 1 }
+        let opens = starts(line, 0, b"```") || starts(line, 0, b"~~~") || starts(line, 0, b"$$") && !(line.len() > 3 && line[line.len() - 1] == '$' && line[line.len() - 2] == '$')
+        if line.len() == 0 || opens || marks > 0 && marks < 7 && marks < line.len() && line[marks] == ' ' {
+            // Math and code inside a list item stay with it.
+            let within = opens && w.from > at && open is .Some(_)
+            if !within { if open is .Some(p) { out.push(p) }; open = .None }
+            if opens { fence = .Some(if line[0] == '`' { b"```" } else if line[0] == '~' { b"~~~" } else { b"$$" }); if !within { open = .Some(Part { from: at, to: end, fixed: true }) } }
+            else if line.len() > 0 { out.push(Part { from: w.from, to: w.to, head: marks }) }
+        }
+        else { open = .Some(Part { from: if open is .Some(p) { p.from } else { at }, to: end }) }
+        at = end + 1
+    }
+    if open is .Some(p) { out.push(p) }
+    out
+}
+
+/// The words of a part as one string, to tell whether it stood there before. Short parts are never twins.
+priv fn gist(t: [u8]) -> Option<str> {
+    let (out, n) = ("", 0u64)
+    each_word(t) { w, _, _ => out.push(w); out.push(" "); n += 1 }
+    if n >= 6 { .Some(out) } else { .None }
+}
+
+/// The names of the footnotes a text explains.
+priv fn feet(t: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < t.len() {
+        let end = line_end(t, at)
+        let w = trim(t, at, end)
+        if starts(t, w.from, b"[^") {
+            let k = w.from + 2
+            while k < w.to && t[k] != ']' { k += 1 }
+            if k + 1 < w.to && t[k + 1] == ':' { out.push(slice_str(t, Slice { from: w.from + 2, to: k })) }
+        }
+        at = end + 1
+    }
+    out
+}
+
+/// Puts notes one after the other under one title, each as a section. No word is written anew: a paragraph
+/// that stood in one of them already is left out, and footnotes with one name get two. With no title, the
+/// notes keep their own headings, which for one note just takes its repeats out.
+pub fn Shelf.merge(s: Shelf, title: str, ids: [u32]) -> Whole {
+    let out = if title.len() > 0 { "# $title\n" } else { "" }
+    let seen: Vec<str> = []
+    let known: Map<str, bool> = Map.new()
+    let left: u64 = 0
+    let number: u64 = 0
+    for id in ids {
+        let d = s.docs[(s.place.get_cloned(id) ?? continue).to_u64()]
+        number += 1
+        let t = std.bytes.of_str(d.source)
+        if title.len() > 0 { out.push("\n## ${d.title}\n") }
+        let names: Vec<(str, str)> = []
+        for f in feet(t) { if seen.contains(f) { names.push((f.clone(), "$f-$number")) } else { seen.push(f.clone()) } }
+        let list = parts(t)
+        for i in 0..list.len() {
+            let p = list[i]
+            let body = std.text.from_utf8_lossy(t[p.from..p.to])
+            if p.head > 0 {
+                let words = body[p.head..body.len()].clone()
+                if title.len() == 0 { out.push("\n$body\n"); continue }
+                if i == 0 && std.text.trim(words) == d.title { continue }
+                out.push("\n")
+                for _ in 0..std.num.min(std.num.max(p.head + 1, 3), 6) { out.push("#") }
+                out.push("$words\n")
+                continue
+            }
+            if !p.fixed { for n in names { body = std.text.replace(body, "[^${n.0}]", "[^${n.1}]") } }
+            // What goes on from a part keeps it there.
+            let held = i + 1 < list.len() && list[i + 1].head == 0 && t[list[i + 1].from] == ' '
+            if gist(std.bytes.of_str(body)) is .Some(g) {
+                if known.get_cloned(g) is .Some(_) && !held { left += 1; continue }
+                known.insert(g.clone(), true)
+            }
+            out.push("\n$body\n")
+        }
+    }
+    Whole { text: if title.len() == 0 { "${std.text.trim(out)}\n" } else { out }, left }
+}

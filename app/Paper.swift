@@ -1,26 +1,23 @@
 import AppKit
 
-/// The set note: its pages one below the other, white on the dark desk. Only pages near the window exist as
-/// views, and only a page whose stamp changed is drawn again.
+/// The note as set type on the dark desk: the pages one below the other, cropped to their text. Only pages near
+/// the window exist as views, and only a page whose stamp changed is drawn again. The editor lies over them.
 final class Paper: NSScrollView {
-    /// A place in the note's text, in bytes, that was clicked.
-    var onPlace: ((Int) -> Void)?
-    /// The number of a link of the note that was clicked, from 1.
-    var onLink: ((Int) -> Void)?
-    /// What a link says when the pointer rests on it.
-    var tip: ((Int) -> String?)?
     var picture: (String) -> CGImage? = { _ in nil }
-    /// The size of a page against the width of the pane, 1 when it fills it.
-    var zoom: CGFloat = 1 { didSet { zoom = min(max(zoom, 0.5), 3); arrange(keep: true) } }
+    /// Called when other links came under the pointer.
+    var onMoved: (() -> Void)?
+    /// The size of the type against what suits the pane.
+    var zoom: CGFloat = 1 { didSet { zoom = min(max(zoom, 0.6), 2.5); arrange(keep: true) } }
 
+    let table = Table()
     private let desk: Desk
-    private let table = Table()
     private var leaves: [Int: Leaf] = [:]
     private(set) var pages = 0
-    private var caret = -1
-    private static let gap: CGFloat = 18
+    /// Where each page starts on the table, and where its text starts and ends on the sheet.
+    private var tops: [CGFloat] = [], texts: [(top: CGFloat, bottom: CGFloat)] = []
+    private static let gap: CGFloat = 64, above: CGFloat = 26, left: CGFloat = 118.27, wide: CGFloat = 360, side: CGFloat = 42
 
-    private final class Table: NSView {
+    final class Table: NSView {
         override var isFlipped: Bool { true }
         override func isAccessibilityElement() -> Bool { false }
     }
@@ -28,158 +25,135 @@ final class Paper: NSScrollView {
     init(desk: Desk) {
         self.desk = desk
         super.init(frame: .zero)
+        table.wantsLayer = true
         documentView = table
         hasVerticalScroller = true
-        hasHorizontalScroller = true
         scrollerStyle = .overlay
+        scrollerKnobStyle = .light
         autohidesScrollers = true
-        backgroundColor = Ink.wash
+        backgroundColor = Ink.ground
         contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(moved), name: NSView.boundsDidChangeNotification, object: contentView)
-        setAccessibilityLabel("Preview")
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    private var scale: CGFloat { max(0.2, (bounds.width - 2 * Paper.gap) / Sheet.size.width) * zoom }
-    private var step: CGFloat { (Sheet.size.height * scale).rounded() + Paper.gap }
-    private func box(_ i: Int) -> CGRect {
-        let w = (Sheet.size.width * scale).rounded()
-        return CGRect(x: max(Paper.gap, ((table.bounds.width - w) / 2).rounded()), y: Paper.gap + CGFloat(i) * step, width: w, height: step - Paper.gap)
-    }
+    private var scale: CGFloat { min(1.6 * zoom, max(0.5, (bounds.width - 40) / (Paper.wide + Paper.side))) }
+    private var origin: CGFloat { ((table.bounds.width - Paper.wide * scale) / 2).rounded() }
 
     override func setFrameSize(_ s: NSSize) { let old = frame.size; super.setFrameSize(s); if old != s { arrange(keep: true) } }
 
     /// The note was set again and has so many pages now.
-    func show(_ n: Int) { pages = n; arrange(keep: false); for (_, l) in leaves { l.refresh() }; mark() }
+    func show(_ n: Int) { pages = n; arrange(keep: false); for (_, l) in leaves { l.refresh() } }
 
     private func arrange(keep: Bool) {
         let at = table.frame.height > 0 ? contentView.bounds.minY / table.frame.height : 0
-        let size = NSSize(width: max(bounds.width, Sheet.size.width * scale + 2 * Paper.gap), height: max(bounds.height, Paper.gap + CGFloat(pages) * step))
+        tops = []; texts = []
+        var y = Paper.above
+        for i in 0..<pages {
+            var e = desk.extent(i)
+            // The first line of a page always stands at one height, whatever letters are in it.
+            e.top = min(e.top, 127.27)
+            tops.append(y); texts.append(e)
+            y += ((e.bottom - e.top) * scale).rounded() + Paper.gap
+        }
+        // Room below the last line, so that nobody writes at the very foot of the window.
+        let size = NSSize(width: bounds.width, height: max(bounds.height, y - Paper.gap + bounds.height * 0.4))
         if table.frame.size != size {
             table.setFrameSize(size)
-            if keep { contentView.scroll(to: CGPoint(x: contentView.bounds.minX, y: at * size.height)); reflectScrolledClipView(contentView) }
+            if keep { contentView.scroll(to: CGPoint(x: 0, y: at * size.height)); reflectScrolledClipView(contentView) }
         }
-        for (i, l) in leaves { l.frame = box(i) }
+        for (i, l) in leaves where i < pages { l.frame = box(i) }
         moved()
     }
 
+    private func box(_ i: Int) -> CGRect {
+        let head = i == 0 ? Paper.above : Paper.gap
+        return CGRect(x: origin - Paper.side * scale, y: tops[i] - head, width: (Paper.wide + 2 * Paper.side) * scale, height: head + (texts[i].bottom - texts[i].top) * scale + 12)
+    }
+
     @objc private func moved() {
-        let see = contentView.bounds
-        let from = max(0, Int((see.minY - Paper.gap) / step) - 1), to = min(pages - 1, Int(see.maxY / step) + 1)
-        for (i, l) in leaves where i < from || i > to { l.removeFromSuperview(); leaves[i] = nil }
-        guard from <= to else { return }
-        for i in from...to where leaves[i] == nil {
+        let see = contentView.bounds.insetBy(dx: 0, dy: -300)
+        for (i, l) in leaves where i >= pages || !box(i).intersects(see) { l.removeFromSuperview(); leaves[i] = nil }
+        for i in 0..<pages where leaves[i] == nil && box(i).intersects(see) {
             let l = Leaf(i, desk, self)
             l.frame = box(i)
-            table.addSubview(l)
+            table.addSubview(l, positioned: .below, relativeTo: nil)
             leaves[i] = l
             l.refresh()
         }
+        onMoved?()
     }
 
-    // MARK: The caret's line
+    // MARK: Places
 
-    /// Marks the line that holds a byte of the text, and brings it into view.
-    func follow(_ byte: Int) {
-        caret = byte
-        mark()
-        guard let (page, m) = find(byte) else { return }
-        let b = box(page), line = CGRect(x: 0, y: b.minY + m.top * scale, width: 1, height: (m.bottom - m.top) * scale)
-        let see = contentView.bounds
-        if line.minY >= see.minY + 24 && line.maxY <= see.maxY - 24 { return }
-        let y = max(0, min(line.midY - see.height * 0.45, table.frame.height - see.height))
-        if abs(y - see.minY) > see.height * 1.5 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { contentView.scroll(to: CGPoint(x: see.minX, y: y)); reflectScrolledClipView(contentView); return }
-        NSAnimationContext.runAnimationGroup { c in c.duration = 0.18; contentView.animator().setBoundsOrigin(CGPoint(x: see.minX, y: y)) }
+    /// A box on a page, on the table.
+    func onTable(_ page: Int, _ r: CGRect) -> CGRect {
+        guard page < pages else { return .zero }
+        return CGRect(x: origin + (r.minX - Paper.left) * scale, y: tops[page] + (r.minY - texts[page].top) * scale, width: r.width * scale, height: r.height * scale)
     }
 
-    private func mark() { for (i, l) in leaves { l.point(caret); _ = i } }
+    func box(of s: Desk.Spot) -> CGRect { let r = onTable(s.page, CGRect(x: s.x, y: s.top, width: 0, height: s.bottom - s.top)); return CGRect(x: r.minX.rounded() - 1, y: r.minY.rounded(), width: 2, height: r.height.rounded()) }
 
-    /// The page and the line that hold a byte. Pages follow the text, so half of them can be ruled out at a time.
-    private func find(_ byte: Int) -> (Int, Sheet.Mark)? {
-        var low = 0, high = pages - 1
-        while low <= high {
-            let mid = (low + high) / 2, marks = (leaves[mid]?.sheet ?? desk.page(mid)).marks
-            if let m = Paper.line(marks, byte) { return (mid, m) }
-            guard let first = marks.map(\.from).min() else { high = mid - 1; continue }
-            if byte < first { high = mid - 1 } else { low = mid + 1 }
-        }
-        return nil
+    /// The page a point of the table is on or nearest to, and where on it.
+    func onPage(_ p: CGPoint) -> (page: Int, at: CGPoint) {
+        guard pages > 0 else { return (0, .zero) }
+        var i = 0
+        while i + 1 < pages, p.y >= tops[i + 1] - Paper.gap / 2 { i += 1 }
+        return (i, CGPoint(x: Paper.left + (p.x - origin) / scale, y: texts[i].top + (p.y - tops[i]) / scale))
     }
 
-    static func line(_ marks: [Sheet.Mark], _ byte: Int) -> Sheet.Mark? { marks.last { $0.from <= byte && byte <= $0.to } }
+    /// The links in view, with where they are on the table.
+    var zones: [(box: CGRect, link: Int)] { leaves.flatMap { i, l in l.sheet.zones.map { (onTable(i, $0.box), $0.link) } } }
 
-    /// One page.
+    /// Brings a part of the table into view: to the middle when it is far, or just far enough.
+    func see(_ r: CGRect, middle: Bool = false) {
+        let see = contentView.bounds, room: CGFloat = 56
+        if r.minY >= see.minY + (middle ? room : 12) && r.maxY <= see.maxY - room { return }
+        let y = middle || r.minY > see.maxY + see.height || r.maxY < see.minY - see.height ? r.midY - see.height * 0.4 : r.minY < see.minY + room ? r.minY - room : r.maxY + room - see.height
+        contentView.scroll(to: CGPoint(x: 0, y: max(0, min(y, table.frame.height - see.height)).rounded()))
+        reflectScrolledClipView(contentView)
+    }
+
+    /// One page. Above all but the first runs the line where the paper will be cut.
     private final class Leaf: NSView {
         private let page: Int, desk: Desk
         private weak var paper: Paper?
         private(set) var sheet = Sheet(Data())
         private var stamp: UInt64?
-        private let bar = CALayer()
 
         init(_ page: Int, _ desk: Desk, _ paper: Paper) {
             (self.page, self.desk, self.paper) = (page, desk, paper)
             super.init(frame: .zero)
             wantsLayer = true
             layerContentsRedrawPolicy = .onSetNeedsDisplay
-            bar.backgroundColor = Ink.accent.cgColor
-            bar.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
-            bar.isHidden = true
-            layer?.addSublayer(bar)
-            setAccessibilityElement(true)
-            setAccessibilityRole(.image)
-            setAccessibilityLabel("Page \(page + 1)")
         }
         required init?(coder: NSCoder) { fatalError() }
 
         override var isFlipped: Bool { true }
-        private var scale: CGFloat { bounds.width / Sheet.size.width }
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
 
         func refresh() {
-            // The places in the text move with every letter, the page's looks do not.
+            // A page may have moved down whole: its places are read again, its looks only when they changed.
             sheet = desk.page(page)
             let now = desk.stamp(page)
             if now != stamp { stamp = now; needsDisplay = true }
-            window?.invalidateCursorRects(for: self)
         }
 
-        func point(_ byte: Int) {
-            guard let m = Paper.line(sheet.marks, byte) else { bar.isHidden = true; return }
-            bar.isHidden = false
-            bar.frame = CGRect(x: 0, y: m.top * scale, width: 3, height: max(6, (m.bottom - m.top) * scale))
-        }
-
-        override func setFrameSize(_ s: NSSize) { let old = frame.size; super.setFrameSize(s); if old != s { needsDisplay = true; if let paper { point(paper.caret) } } }
+        override func setFrameSize(_ s: NSSize) { let old = frame.size; super.setFrameSize(s); if old != s { needsDisplay = true } }
 
         override func draw(_ dirty: NSRect) {
-            guard let c = NSGraphicsContext.current?.cgContext else { return }
-            c.setFillColor(gray: 1, alpha: 1)
-            c.fill(bounds)
-            c.scaleBy(x: scale, y: -scale)
-            sheet.draw(c, .screen, picture: paper?.picture ?? { _ in nil })
-        }
-
-        private func zone(_ e: NSEvent) -> Int? {
-            let p = convert(e.locationInWindow, from: nil), at = CGPoint(x: p.x / scale, y: p.y / scale)
-            return sheet.zones.first { $0.box.insetBy(dx: -1, dy: -2).contains(at) }?.link
-        }
-
-        override func resetCursorRects() {
-            removeAllToolTips()
-            for z in sheet.zones {
-                let r = CGRect(x: z.box.minX * scale, y: z.box.minY * scale, width: z.box.width * scale, height: z.box.height * scale)
-                addCursorRect(r, cursor: .pointingHand)
-                addToolTip(r, owner: self, userData: UnsafeMutableRawPointer(bitPattern: z.link))
+            guard let c = NSGraphicsContext.current?.cgContext, let paper, page < paper.pages else { return }
+            let scale = paper.scale, head = page == 0 ? Paper.above : Paper.gap
+            if page > 0 {
+                let t = "page \(page + 1)".ink(Ink.faint, Face.plain(11)), w = t.size().width, y: CGFloat = 26, from = Paper.side * scale, to = bounds.width - from
+                Ink.line.setFill()
+                CGRect(x: from, y: y, width: (to - from - w) / 2 - 12, height: 1).fill()
+                CGRect(x: (from + to + w) / 2 + 12, y: y, width: (to - from - w) / 2 - 12, height: 1).fill()
+                t.draw(at: CGPoint(x: ((from + to - w) / 2).rounded(), y: y - 7))
             }
-        }
-
-        @objc func view(_ v: NSView, stringForToolTip: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String { paper?.tip?(Int(bitPattern: userData)) ?? "" }
-
-        override func mouseDown(with e: NSEvent) {
-            if let link = zone(e) { paper?.onLink?(link); return }
-            let y = convert(e.locationInWindow, from: nil).y / scale
-            // The line under the pointer, or the nearest one.
-            func away(_ m: Sheet.Mark) -> CGFloat { y < m.top ? m.top - y : y > m.bottom ? y - m.bottom : 0 }
-            if let m = sheet.marks.min(by: { away($0) < away($1) }) { paper?.onPlace?(m.from) }
+            c.translateBy(x: (Paper.side - Paper.left) * scale, y: head - paper.texts[page].top * scale)
+            c.scaleBy(x: scale, y: -scale)
+            sheet.draw(c, .screen, picture: paper.picture)
         }
     }
 }
