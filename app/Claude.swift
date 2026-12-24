@@ -58,7 +58,7 @@ final class Claude {
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
         let run = Claude.stand.map { "exec '\($0)' \"$@\"" } ?? Claude.path + "exec claude \"$@\""
         process.arguments = ["-c", run, "claude", "-p", prompt, "--model", "sonnet", "--system-prompt", Claude.rules, "--restricted", "--strict-mcp-config", "--no-session-persistence",
-                             "--output-format", "stream-json", "--verbose", "--tools", "Read,Edit,Write,Glob,Grep", "--allowedTools", "Read", "Glob", "Grep", "Edit(/\(at)/**)", "Write(/\(at)/**)"]
+                             "--output-format", "stream-json", "--verbose", "--tools", "Read,Edit,Write,Glob,Grep", "--allowedTools", "Read(/\(at)/**)", "Edit(/\(at)/**)", "Write(/\(at)/**)"]
         process.currentDirectoryURL = work
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

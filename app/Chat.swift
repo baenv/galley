@@ -131,10 +131,11 @@ private final class TalkView: NSView {
         subviews.forEach { $0.removeFromSuperview() }
         parts = []
         text(talk.words, Ink.white, Face.plain(13), gap: 2)
-        let s = StageLine(talk)
+        let s = StageLine(talk, vein)
         act = talk.stage == .working ? talk.stop.map { f in Press("stop", nil, .quiet) { f() } } : talk.undo == nil ? nil : Press("undo", nil, .quiet, tip: "Take back what this did") { [weak self] in self?.back() }
         act?.lit = true
         stage = s
+        vein.onBeat = { [weak s] in s?.needsDisplay = true }
         parts.append((s, { _ in 24 }))
         parts.append((vein, { _ in Vein.high }))
         if !talk.answer.isEmpty { text(talk.answer, talk.stage == .failed ? Ink.rose : Ink.body, Face.plain(13)) }
@@ -207,15 +208,16 @@ private final class TalkView: NSView {
     }
 
     private final class StageLine: NSView {
-        private let talk: Talk
-        init(_ t: Talk) { talk = t; super.init(frame: .zero); setAccessibilityElement(true); setAccessibilityRole(.staticText); setAccessibilityLabel(words) }
+        private let talk: Talk, vein: Vein
+        init(_ t: Talk, _ v: Vein) { talk = t; vein = v; super.init(frame: .zero); setAccessibilityElement(true); setAccessibilityRole(.staticText); setAccessibilityLabel(words) }
         required init?(coder: NSCoder) { fatalError() }
         override var isFlipped: Bool { true }
         private var words: String { switch talk.stage { case .working: return talk.step; case .done: return talk.choices.contains { !$0.sent } ? "your turn" : "done"; case .failed: return "didn't work"; case .stopped: return "stopped" } }
         override func draw(_ r: NSRect) {
             let good = talk.stage == .working || talk.stage == .done
-            Icon.heart.draw(in: CGRect(x: 0, y: 5, width: 13, height: 13), good ? .wet : .dry)
-            words.ink(good && talk.stage == .done ? Ink.dim : Ink.red, Face.plain(12)).draw(with: CGRect(x: 22, y: 4, width: bounds.width - 90, height: 17), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            let b = vein.beat
+            Drop.draw(at: CGPoint(x: 9, y: 12), dots: b.dots, pitch: 1.1, lit: good, hit: b.hit)
+            words.ink(good && talk.stage == .done ? Ink.dim : Ink.red, Face.plain(12)).draw(with: CGRect(x: 26, y: 4, width: bounds.width - 94, height: 17), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         }
     }
 }
@@ -252,60 +254,4 @@ private final class Line: NSControl {
     override func mouseDown(with e: NSEvent) {}
     override func mouseUp(with e: NSEvent) { if isEnabled, bounds.contains(convert(e.locationInWindow, from: nil)) { does() } }
     override func accessibilityPerformPress() -> Bool { if isEnabled { does() }; return isEnabled }
-}
-
-/// The blood vessel that fills while something is at work, as in marrow.
-private final class Vein: NSView {
-    static let high: CGFloat = 44
-    private let talk: Talk
-    private var flow: CGFloat = 0, tick = 0, timer: Timer?
-
-    init(_ t: Talk) { talk = t; super.init(frame: .zero) }
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-
-    private var goal: CGFloat { talk.stage == .done ? 1 : talk.full }
-    func refresh() {
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { flow = goal; needsDisplay = true; return }
-        guard timer == nil, talk.stage == .working || flow != goal else { needsDisplay = true; return }
-        timer = .scheduledTimer(withTimeInterval: 1 / 30, repeats: true) { [weak self] t in
-            guard let self, window != nil else { t.invalidate(); self?.timer = nil; return }
-            tick += 1
-            // While nothing is known of how far it is, the blood creeps on.
-            if talk.stage == .working { talk.full = min(0.9, talk.full + (0.92 - talk.full) * 0.0009) }
-            flow += (goal - flow) * 0.12
-            if talk.stage != .working, abs(goal - flow) < 0.004 { flow = goal; t.invalidate(); timer = nil }
-            needsDisplay = true
-        }
-    }
-
-    private func y(_ x: CGFloat) -> CGFloat { Vein.high / 2 + 9 * sin(x / 41) * (0.75 + 0.25 * sin(x / 97 + 1)) + 2.4 * sin(x / 13 + 2) }
-
-    override func draw(_ r: NSRect) {
-        guard let c = NSGraphicsContext.current?.cgContext else { return }
-        let from: CGFloat = 3, to = bounds.width - 8, head = from + (to - from) * flow, pitch: CGFloat = 2.6
-        func dots(_ x: CGFloat, _ y: CGFloat, _ wide: CGFloat, _ wet: Bool) {
-            // The vessel is printed as a coarse screen: a few dots across, lighter where the light falls.
-            let n = max(1, Int((wide * 2 / pitch).rounded()))
-            for k in 0..<n {
-                let off = (CGFloat(k) - CGFloat(n - 1) / 2) * pitch, lit = 1 - CGFloat(k) / CGFloat(max(n, 2))
-                let pulse = talk.stage == .working && wet ? max(0, 1 - abs((x - from) - CGFloat(tick * 5).truncatingRemainder(dividingBy: max(to - from, 1) + 120)) / 26) : 0
-                c.setFillColor((!wet ? Ink.line : pulse > 0.45 ? Ink.rose : lit > 0.72 ? Ink.coral : lit > 0.3 ? Ink.accent : Ink.deep).cgColor)
-                let d: CGFloat = wet ? 1.05 + 0.35 * pulse : 0.7
-                c.fillEllipse(in: CGRect(x: x - d, y: y + off - d, width: d * 2, height: d * 2))
-            }
-        }
-        // Capillaries leave where the vein turns back.
-        var i = 0
-        var x = from + 41 * .pi / 2
-        while x < to - 20 {
-            let up = y(x) < Vein.high / 2, long = CGFloat([34, 22, 46, 28][i % 4]), end = up ? 4 : Vein.high - 4
-            var s: CGFloat = 0
-            while s < long, x + s < to { let t = s / long; dots(x + s, y(x) + (end - y(x)) * t * (2 - t), 1, x + s < head); s += pitch }
-            x += 41 * .pi; i += 1
-        }
-        x = from
-        while x < to { let wet = x < head; dots(x, y(x), wet ? 3.4 : 1.4, wet); x += pitch }
-        if flow > 0.01 { let beat: CGFloat = talk.stage == .working ? 1 + 0.25 * abs(sin(CGFloat(tick) / 9)) : 1; let d = 3.6 * beat; c.setFillColor(Ink.red.cgColor); c.fillEllipse(in: CGRect(x: head - d, y: y(head) - d, width: d * 2, height: d * 2)); c.setFillColor(Ink.shine.cgColor); c.fillEllipse(in: CGRect(x: head - d * 0.5, y: y(head) - d * 0.6, width: d * 0.6, height: d * 0.6)) }
-    }
 }

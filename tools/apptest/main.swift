@@ -1,0 +1,184 @@
+// Checks the whole app without showing it: types into the page, asks in the box, writes the files. Run it with tools/apptest.sh.
+import AppKit
+
+setvbuf(stdout, nil, _IOLBF, 0)
+let root = FileManager.default.temporaryDirectory.appendingPathComponent("galley-apptest-\(getpid())", isDirectory: true).resolvingSymlinksInPath()
+let notes = root.appendingPathComponent("notes", isDirectory: true), here = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: true)
+defer { try? FileManager.default.removeItem(at: root) }
+func file(_ n: String) -> String? { try? String(contentsOf: notes.appendingPathComponent(n + ".md"), encoding: .utf8) }
+func files() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: notes.path)) ?? []).filter { $0.hasSuffix(".md") }.map { String($0.dropLast(3)) }.sorted() }
+func write(_ n: String, _ t: String) throws { try t.write(to: notes.appendingPathComponent(n + ".md"), atomically: true, encoding: .utf8) }
+
+let samples = try FileManager.default.contentsOfDirectory(at: here.appendingPathComponent("app/first"), includingPropertiesForKeys: nil)
+for u in samples { try FileManager.default.copyItem(at: u, to: notes.appendingPathComponent(u.lastPathComponent)) }
+let heat = file("The Heat Equation")!
+try write("Heat copy", heat)
+let ideas = "Heat ideas\n\n- ask about insulation\n- measure the bar again\n\nThe rod loses heat at both ends, which the first model leaves out completely.\n"
+try write("Heat ideas", ideas)
+let twice = "# Meeting\n\nAnna and Bo were there, and we talked about the rod.\n\nWe meet again in March.\n\nAnna and Bo were there, and we talked about the rod.\n"
+try write("Meeting", twice)
+
+setenv("GALLEY_FOLDER", notes.path, 1)
+setenv("GALLEY_CLAUDE", here.appendingPathComponent("tools/apptest/claude.py").path, 1)
+for k in ["claude", "types", "suggests", "open"] { UserDefaults.standard.removeObject(forKey: k) }
+UserDefaults.standard.set(false, forKey: "suggests")
+Type.folder = here.appendingPathComponent("fonts")
+Face.load(Type.folder)
+NSApplication.shared.setActivationPolicy(.prohibited)
+let app = App(fonts: Type.folder, first: here.appendingPathComponent("app/first"))!
+NSApp.delegate = app
+app.shown = false
+
+var bad = 0, good = 0
+func check(_ ok: Bool, _ what: String, _ more: @autoclosure () -> Any = "") { if ok { good += 1 } else { bad += 1; print("NOT OK: \(what)  \(more())") } }
+func wait(_ secs: Double) { RunLoop.main.run(until: Date(timeIntervalSinceNow: secs)) }
+@discardableResult func until(_ secs: Double = 6, _ ok: () -> Bool) -> Bool { let end = Date(timeIntervalSinceNow: secs); while !ok() { if Date() > end { return false }; wait(0.01) }; return true }
+func picture(_ name: String) {
+    guard let v = app.window.contentView, let r = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+    v.cacheDisplay(in: v.bounds, to: r)
+    try? r.representation(using: .png, properties: [:])?.write(to: here.appendingPathComponent("out/app-\(name).png"))
+}
+
+app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+check(until { app.titles.count == 6 }, "all notes are read", app.titles.count)
+let page = app.editor
+func id(_ title: String) -> UInt32 { app.store.notes.values.first { $0.name == title }?.id ?? 0 }
+func open(_ title: String) { app.open(id(title)); until { app.now == id(title) && page.isEditable && !page.string.isEmpty } ; app.window.makeFirstResponder(page) }
+/// Types as a person does, key by key.
+func type(_ s: String) { for c in s { if c == "\n" { page.insertNewline(nil) } else { page.insertText(String(c), replacementRange: page.selectedRange()) }; wait(0.002) } }
+/// Where the caret stands on the page.
+func caret() -> CGPoint { let r = app.desk.caret(page.byte(page.selectedRange().location)).map(app.paper.box(of:)) ?? .zero; return CGPoint(x: r.minX, y: r.minY) }
+func fresh() { app.newNote(nil); until { page.string.isEmpty } }
+/// Letters and digits only, which formatting may never change.
+func letters(_ s: String) -> String { String(s.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }) }
+@discardableResult func ask(_ w: String, _ secs: Double = 8) -> Talk { app.ask(w); let t = app.chat.talks.last!; until(secs) { t.stage != .working }; return t }
+func pick(_ t: Talk, _ c: Int, _ o: [Int]) { t.choices[c].picked = Set(o); t.choices[c].sent = true; t.choices[c].then(o) }
+func undo(_ t: Talk) -> String { var said: String?; let u = t.undo; t.undo = nil; u?({ said = $0 }); until { said != nil }; return said ?? "nothing to undo" }
+
+// Typing
+
+fresh()
+type("Hello this is plan for today")
+let a = caret()
+type("\n")
+let b = caret()
+type("\n")
+let c = caret()
+check(b.x < a.x && b.y > a.y && c.x == b.x && c.y - b.y > 5 && abs((c.y - b.y) - (b.y - a.y)) < 1.5, "Return goes down one line to the left edge", (a, b, c))
+type("1")
+let one = caret()
+check(one.y == c.y, "a letter goes where the caret stood", (c, one))
+type(".")
+check(caret().y == c.y, "a dot moves nothing down", caret())
+type(" ")
+check(caret().y == c.y && caret().x > c.x, "the number of an empty item is there once, with the caret after it", caret())
+picture("item")
+type("buy milk\ncall Anna\n\n")
+check(page.string == "Hello this is plan for today\n\n1. buy milk\n2. call Anna\n\n", "Return goes on with a list, and ends it", page.string.debugDescription)
+type("so far")
+check(caret().y > c.y, "and the text goes on below")
+
+fresh()
+// Return writes the second bullet, so it is not typed.
+let rough = "Lecture 3\nheat in a rod\n\nthings to remember\n- the rod is thin\n- the ends are cold\n\n"
+type(rough.replacingOccurrences(of: "thin\n- ", with: "thin\n"))
+check(page.string == rough, "nothing changes while it is typed", page.string.debugDescription)
+type("and one more line")
+until(4) { page.string != rough + "and one more line" }
+let shaped = page.string
+check(shaped.contains("#"), "what was left behind gets its marks", shaped.debugDescription)
+check(letters(shaped) == letters(rough + "and one more line"), "with every word")
+picture("typed")
+page.undoManager?.undo()
+check(page.string == rough + "and one more line", "undo takes the marks off", page.string.debugDescription)
+let back = page.selectedRange()
+check(back.length == 0 && back.location == page.text.length, "and the caret is where it was, with nothing chosen", back)
+page.undoManager?.redo()
+check(page.string == shaped && page.selectedRange().length == 0, "redo", page.selectedRange())
+page.undoManager?.undo()
+type(" here")
+wait(1.8)
+check(page.string == rough + "and one more line here", "and they stay off", page.string.debugDescription)
+
+// Asking
+
+let t0 = ask("format all notes")
+check(t0.answer.contains("Every word is as"), "format all notes", t0.answer)
+wait(0.2)
+for u in samples { let n = Store.stem(u); check(file(n) == (try? String(contentsOf: u, encoding: .utf8)), "a note with its marks is left alone: \(n)") }
+check(file("Heat ideas")?.hasPrefix("# Heat ideas\n") ?? false, "a rough one gets them", file("Heat ideas") ?? "")
+check(undo(t0) == "" && file("Heat ideas") == ideas, "undo of format", file("Heat ideas") ?? "")
+ask("format all notes")
+
+open("Meeting")
+let t1 = ask("remove what stands twice in this note")
+check(page.string.components(separatedBy: "Anna and Bo").count == 2 && page.string.contains("March"), "repeats go", page.string)
+check(undo(t1) == "" && page.string == twice, "undo of repeats", page.string)
+
+let before = files()
+let t2 = ask("combine my notes about heat")
+check(until { page.string.hasPrefix("# Notes about heat") }, "combine opens the new note", page.string.prefix(60))
+let whole = page.string
+check(whole.contains("insulation") && whole.contains("Separating the variables") && !whole.contains("Welcome to Galley"), "it has the notes about heat, and only those")
+check(whole.components(separatedBy: "## The Heat Equation").count == 2, "a copy is in it once")
+picture("combine")
+pick(t2, 0, [1])
+check(until { t2.answer.contains("Trash") } && !files().contains("Heat ideas") && files().contains("Notes about heat"), "the old ones go to the Trash", files())
+check(undo(t2) == "", "undo of combine")
+check(until { files() == before } && app.now == id("Meeting"), "all of them are back, and the note that was open is open", (files(), app.now ?? 0))
+
+let t3 = ask("find duplicates")
+check(t3.choices.first?.options.count == 1 && (t3.choices[0].options[0].words + (t3.choices[0].options[0].why ?? "")).contains("(Heat copy)"), "two notes that say the same", t3.choices.map(\.options))
+pick(t3, 0, [0])
+check(until { files().count == before.count - 1 }, "one goes", files())
+let t4 = ask("undo")
+check(until { files() == before }, "undo by asking", (t4.answer, files()))
+let t5 = ask("undo")
+check(until { file("Heat ideas") == ideas }, "and once more, for the one before", (t5.answer, file("Heat ideas") ?? ""))
+
+check(ask("find the notes about insulation").rows.map(\.title).first?.contains("Heat ideas") ?? false, "find")
+ask("open the fourier series"); check(until { page.string.hasPrefix("# The Fourier Series") }, "open", page.string.prefix(40))
+check(ask("help").answer.contains("format all notes"), "help")
+check(ask("find the notes about zebras").answer.hasPrefix("No note"), "find nothing")
+
+// Claude, played by a script
+
+let saw = root.appendingPathComponent("saw")
+setenv("GALLEY_SAW", saw.path, 1)
+until { app.hasClaude }
+let t6 = ask("write a summary of heat")
+check(t6.choices.first?.options.count == 3 && !FileManager.default.fileExists(atPath: saw.path), "nothing leaves before it is allowed", t6.answer)
+pick(t6, 0, [2])
+check(t6.answer == "Nothing was sent." && !FileManager.default.fileExists(atPath: saw.path), "no means no", t6.answer)
+let t7 = ask("write a summary of heat")
+pick(t7, 0, [1])
+check(until(10) { t7.stage == .done && t7.answer.hasPrefix("I wrote") }, "Claude answers", (t7.stage, t7.answer))
+check(!app.mayClaude, "once is once")
+check(until { files().contains("Summary of Heat") } && file("The Heat Equation")!.contains("[[Summary of Heat]]"), "its changes are in the notes", files())
+check(until { page.string.hasPrefix("# Summary of Heat") } && t7.choices.count == 1, "it opens what it made, and asks", t7.choices.map(\.question))
+picture("claude")
+check(undo(t7) == "" && until { !files().contains("Summary of Heat") } && file("The Heat Equation") == heat, "undo of Claude", files())
+let args = (try? String(contentsOf: saw, encoding: .utf8)) ?? ""
+check(!args.contains(notes.path), "it never hears of the real folder")
+app.mayClaude = true
+app.ask("slow")
+let t8 = app.chat.talks.last!
+check(until { t8.stop != nil && t8.step != "copying the notes" }, "it can be stopped")
+t8.stop?()
+check(t8.stage == .stopped && t8.answer.hasPrefix("Stopped"), "stop", t8.answer)
+app.mayClaude = false
+
+// Files
+
+open("Welcome to Galley")
+let out = here.appendingPathComponent("out")
+try app.pdf(to: out.appendingPathComponent("app-welcome.pdf"))
+try app.tex(to: out.appendingPathComponent("app-welcome.tex"))
+let paper = CGPDFDocument(out.appendingPathComponent("app-welcome.pdf") as CFURL)
+check((paper?.numberOfPages ?? 0) > 0, "a PDF")
+check(((try? String(contentsOf: out.appendingPathComponent("app-welcome.tex"), encoding: .utf8)) ?? "").contains("\\end{document}"), "a LaTeX file")
+picture("welcome")
+
+print("\(good) fine, \(bad) not")
+exit(bad == 0 ? 0 : 1)

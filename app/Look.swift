@@ -15,7 +15,7 @@ enum Face {
     static func torn(_ size: CGFloat) -> NSFont { NSFont(name: "MarrowTorn-Regular", size: size) ?? NSFontManager.shared.font(withFamily: "Marrow Torn", traits: [], weight: 5, size: size) ?? .boldSystemFont(ofSize: size) }
 
     static func load(_ folder: URL) {
-        for n in ["OpenMono-Kinky.ttf", "OpenMono-Bold.ttf", "OpenMono-Cond.ttf", "Marrow-Torn.ttf"] { CTFontManagerRegisterFontsForURL(folder.appendingPathComponent(n) as CFURL, .process, nil) }
+        for n in ["OpenMono-Kinky.ttf", "OpenMono-Bold.ttf", "OpenMono-Cond.ttf", "Marrow-Torn.ttf", "Marrow-Wordmark.ttf"] { CTFontManagerRegisterFontsForURL(folder.appendingPathComponent(n) as CFURL, .process, nil) }
     }
 }
 
@@ -67,7 +67,7 @@ enum Icon: String {
 
     /// Prints the icon in the middle of a box of a flipped view, on half points so that small ones stay crisp.
     func draw(in box: CGRect, _ tint: Tint) {
-        guard let c = NSGraphicsContext.current?.cgContext else { return }
+        var d = Dots()
         let art = Array(rawValue.utf8), n = CGFloat(Icon.cut)
         let pitch = max((min(box.width, box.height) / n * 2 + 0.35).rounded(.down) / 2, 0.5)
         let left = box.minX + ((box.width - pitch * n) / 2 * 2).rounded(.down) / 2, top = box.minY + ((box.height - pitch * n) / 2 * 2).rounded(.down) / 2
@@ -79,11 +79,10 @@ enum Icon: String {
                 let heat = tone + (CGFloat((j * 37 + i * 17) % 13) / 13 - 0.5) * 0.14
                 let ink = tint == .near ? Ink.dim : tint == .dry ? Ink.faint : heat > 0.98 ? Ink.shine : heat > 0.86 ? Ink.rose : heat > 0.62 ? Ink.coral : heat < 0.26 ? Ink.deep : Ink.accent
                 let full = tint == .wet ? 0.7 + 0.3 * tone : tint == .near ? 0.42 + 0.4 * tone : 0.2 + 0.4 * tone
-                let r = pitch * 0.5 * full.squareRoot()
-                c.setFillColor(ink.cgColor)
-                c.fillEllipse(in: CGRect(x: left + (CGFloat(i) + 0.5) * pitch - r, y: top + (CGFloat(j) + 0.5) * pitch - r, width: r * 2, height: r * 2))
+                d.add(left + (CGFloat(i) + 0.5) * pitch, top + (CGFloat(j) + 0.5) * pitch, pitch * 0.48 * full.squareRoot(), ink)
             }
         }
+        d.print()
     }
 }
 
@@ -91,17 +90,15 @@ private func clamp(_ x: CGFloat) -> CGFloat { min(max(x, 0), 1) }
 
 /// marrow's ink: torn stamps, dry brush strokes and the stain, drawn the same way from the same noise.
 enum Stroke {
-    private static func speck(_ a: Int, _ b: Int) -> CGFloat {
+    static func speck(_ a: Int, _ b: Int) -> CGFloat {
         let n = (a % 9973) * 7919 + (b % 9973) * 104729 + 31
         return CGFloat((n % 65521) * (n % 251 + 17) % 1009) / 1008
     }
 
-    private static func mist(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+    static func mist(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
         let i = Int(x), j = Int(y), u = ease(x - x.rounded(.down)), v = ease(y - y.rounded(.down))
         return (speck(i, j) * (1 - u) + speck(i + 1, j) * u) * (1 - v) + (speck(i, j + 1) * (1 - u) + speck(i + 1, j + 1) * u) * v
     }
-
-    private static func ease(_ t: CGFloat) -> CGFloat { let k = clamp(t); return k * k * (3 - 2 * k) }
 
     /// Black capitals on a block of red with torn edges. Answers its width.
     @discardableResult
@@ -139,18 +136,17 @@ enum Stroke {
     }
 
     /// A stain soaking down from the top left corner, printed as a coarse screen.
-    static func stain(_ w: CGFloat, _ h: CGFloat) {
-        guard let c = NSGraphicsContext.current?.cgContext else { return }
-        c.setFillColor(Ink.stain.cgColor)
+    static func stain(_ w: CGFloat, _ h: CGFloat, creep: CGFloat = 1.2) {
+        var d = Dots()
         for row in 0..<Int(h / 5) {
             for i in 0..<Int(w / 5) {
                 let x = (CGFloat(i) + (row % 2 == 0 ? 0.25 : 0.75)) * 5, y = CGFloat(row) * 5 + 2.5
-                let wet = (1 - (x * x / (w * w) + y * y / (h * h)).squareRoot()) * (0.35 + 1.1 * mist(x / 46 + 2, y / 62 + 6.2)) - 0.12
+                let wet = (1 - (x * x / (w * w) + y * y / (h * h)).squareRoot()) * (0.35 + 1.1 * mist(x / 46 + 2, y / 62 + 5 + creep)) - 0.12
                 guard wet > 0.05 else { continue }
-                let r = 2.4 * clamp(wet).squareRoot()
-                c.fillEllipse(in: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                d.add(x, y, 2.4 * clamp(wet).squareRoot(), Ink.stain)
             }
         }
+        d.print()
     }
 }
 
@@ -238,5 +234,5 @@ class Pane: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
     override func layout() { super.layout(); place?(self, bounds.size) }
     override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); needsLayout = true; needsDisplay = true }
-    override func draw(_ dirty: NSRect) { ground.setFill(); dirty.fill(); paint?(bounds.size); if let icon { icon.0.draw(in: CGRect(x: 20, y: bounds.height - 45, width: 13, height: 13), icon.1) } }
+    override func draw(_ dirty: NSRect) { ground.setFill(); bounds.fill(); paint?(bounds.size); if let icon { icon.0.draw(in: CGRect(x: 20, y: bounds.height - 45, width: 13, height: 13), icon.1) } }
 }

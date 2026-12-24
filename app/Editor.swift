@@ -248,14 +248,16 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     /// Puts another text in place of a part, as one step that can be undone. The caret stays by its words.
     func put(_ new: String, in r: NSRange, name: String) {
         let caret = selectedRange(), old = text.substring(with: r), shift = (new as NSString).length - r.length
-        guard shouldChangeText(in: r, replacementString: new) else { return }
         breakUndoCoalescing()
-        shaping = true
         undoManager?.beginUndoGrouping()
+        rest(caret)
+        guard shouldChangeText(in: r, replacementString: new) else { undoManager?.endUndoGrouping(); return }
+        shaping = true
         // Words that were typed stay typed when they are given marks.
         let mine = Editor.plain.merging(wasTyped(r) ? [.typed: true] : [:]) { a, _ in a }
         textStorage!.replaceCharacters(in: r, with: NSAttributedString(string: new, attributes: mine))
         didChangeText()
+        rest(caret)
         undoManager?.setActionName(name)
         undoManager?.endUndoGrouping()
         shaping = false
@@ -263,6 +265,28 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         formatted.append(old)
         let at = caret.location >= NSMaxRange(r) ? caret.location + shift : caret.location <= r.location ? caret.location : place(old as NSString, new as NSString, caret.location - r.location) + r.location
         setSelectedRange(NSRange(location: max(0, min(at, text.length)), length: caret.location >= NSMaxRange(r) || NSMaxRange(caret) <= r.location ? caret.length : 0))
+    }
+
+    /// Undo selects what it brings back, and the next letter would replace it all: the caret goes back to where it was instead.
+    /// Asked for on both sides of a change, so that redo ends with it too.
+    private func rest(_ caret: NSRange) {
+        undoManager?.registerUndo(withTarget: self) { e in
+            let now = e.selectedRange()
+            e.setSelectedRange(NSRange(location: min(caret.location, e.text.length), length: caret.location + caret.length <= e.text.length ? caret.length : 0))
+            e.rest(NSRange(location: NSMaxRange(now), length: 0))
+        }
+    }
+
+    /// Makes this the text, changing only the part that differs.
+    func turn(into s: String, name: String) {
+        let old = text, new = s as NSString, most = min(old.length, new.length)
+        var a = 0, b = 0
+        while a < most, old.character(at: a) == new.character(at: a) { a += 1 }
+        while b < most - a, old.character(at: old.length - 1 - b) == new.character(at: new.length - 1 - b) { b += 1 }
+        // Never in the middle of a letter that takes two.
+        if a > 0, UTF16.isLeadSurrogate(old.character(at: a - 1)) { a -= 1 }
+        if b > 0, UTF16.isTrailSurrogate(old.character(at: old.length - b)) { b -= 1 }
+        put(new.substring(with: NSRange(location: a, length: new.length - a - b)), in: NSRange(location: a, length: old.length - a - b), name: name)
     }
 
     /// Where a place in a text went when marks were added around its words.

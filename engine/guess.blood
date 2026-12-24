@@ -31,6 +31,13 @@ priv struct Sight {
     given: u64
 }
 
+/// Where a formula between dollar signs that starts at `at` ends, or `at` when none does.
+priv fn formula_end(t: [u8], at: u64) -> u64 {
+    if t[at] != '$' || at + 2 >= t.len() || t[at + 1] == ' ' { return at }
+    for i in at + 2..t.len() { if t[i] == '$' && t[i - 1] != ' ' && (i + 1 == t.len() || !is_word(t[i + 1].to_u32())) { return i + 1 } }
+    at
+}
+
 priv fn looks(s: [u8], at: u64, end: u64, gap: bool, top: bool) -> Sight {
     let r = trim(s, at, end)
     let t = s[r.from..r.to]
@@ -60,13 +67,18 @@ priv fn looks(s: [u8], at: u64, end: u64, gap: bool, top: bool) -> Sight {
     // A word of the shell opens ordinary sentences too, so it needs another sign of code beside it.
     let signs: u64 = 0
     let brackets = false
+    // What stands inside a formula says nothing of the line, but nobody writes formulas in code.
+    let (math, past) = (false, 0u64)
     for i in 0..t.len() {
+        if i < past { continue }
+        let to = formula_end(t, i)
+        if to > i { math = true; past = to; continue }
         if t[i] == '(' && i > 0 && (t[i - 1] == '_' || t[i - 1] >= 'a' && t[i - 1] <= 'z') { brackets = true }
         if t[i] == '.' && i > 0 && i + 1 < t.len() && t[i - 1] >= 'a' && t[i - 1] <= 'z' && t[i + 1] >= 'a' && t[i + 1] <= 'z' { signs += 1 }
         if t[i] == '_' || t[i] == '{' || t[i] == '}' || t[i] == ';' && i + 1 == t.len() || starts(t, i, b"==") || starts(t, i, b"=>") || starts(t, i, b"--") || starts(t, i, b"&&") { signs += 1 }
     }
     let opens = v.code
-    v.code = brackets && signs > 0 || signs > 1 && k <= 8 || opens && !v.stop && !v.verb && (signs > 0 || brackets || k <= 3 && k > 1) || starts(t, 0, b"$ ") || c == ';' && k <= 8 || c == '{'
+    v.code = !math && (brackets && signs > 0 || signs > 1 && k <= 8 || opens && !v.stop && !v.verb && (signs > 0 || brackets || k <= 3 && k > 1) || starts(t, 0, b"$ ") || c == ';' && k <= 8 || c == '{')
     if is_marked(t) {
         let level: u64 = 0
         while level < t.len() && t[level] == '#' { level += 1 }
@@ -91,7 +103,8 @@ priv fn fits(v: Sight, kind: u64) -> f32 {
             if v.topic && n <= 7 { e += 2.2 }
             if v.colon && n <= 6 { e += 0.6 }
             if v.asks { e -= 2.4 }
-            if v.gap && !v.top { e += 0.7 }
+            // The first line is the title, when it is a heading at all.
+            if v.top { e -= 2.0 } else if v.gap { e += 0.7 }
             if v.comma { e -= 1.8 }
             if v.step { e -= 3.0 }
             if v.verb && !v.topic { e -= 1.2 }
@@ -112,7 +125,7 @@ priv fn fits(v: Sight, kind: u64) -> f32 {
             if v.topic && !v.asks { e -= 1.4 }
             if v.colon { e -= 1.0 }
             if v.step { e -= 0.8 }
-            if v.gap { e -= 0.3 }
+            if v.gap { e -= if v.top { 2.0 } else { 0.3 } }
             e
         }
         6 => if v.step { (if n <= 14 { 2.4 } else { 0.4 }) } else { -3.0 },
@@ -127,10 +140,12 @@ priv fn follows(a: Sight, was: u64, b: Sight, kind: u64) -> f32 {
     let gap = b.gap
     // What its mark says is not to be argued with.
     if b.given < L_KINDS { return 0.0 }
+    // Who marks the items of a list, and then leaves a line empty and marks no more, has ended it.
+    if gap && (a.given == L_BULLET || a.given == L_NUMBER) && (kind == L_BULLET || kind == L_NUMBER) { return -3.0 }
     let near: f32 = if a.words > b.words + 5 || b.words > a.words + 5 { 0.0 } else { 0.4 }
     if kind == L_MORE && (was != L_PARAGRAPH && was != L_MORE) { return if (was == L_BULLET || was == L_NUMBER) && !gap { if b.indented { 0.5 } else { -4.0 } } else { L_NEVER } }
     match was {
-        0 => match kind { 1 => 0.4, 3 => 0.6, 0 => L_NEVER, _ => -0.4 },
+        0 => match kind { 1 => 0.4, 3 => 0.6, 0 => L_NEVER, 5 => -1.6, _ => -0.4 },
         1 | 2 => match kind { 1 => if gap { -1.2 } else { -2.2 }, 3 => 0.4, 5 | 6 => 0.9, _ => 0.2 },
         3 | 4 => match kind {
             1 => 0.7,

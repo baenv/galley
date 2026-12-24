@@ -12,6 +12,8 @@ test "a request is read, or left to Claude" {
     assert asked("format my notes about heat and translate them") == "other"
     assert asked("dedup") == "twins: all"
     assert asked("find duplicates") == "twins: all"
+    assert asked("remove what stands twice in this note") == "twins: this"
+    assert asked("remind me twice about the lab") == "other"
     assert asked("remove duplicate paragraphs in this note") == "twins: this"
     assert asked("are there any duplicated notes?") == "twins: all"
     assert asked("find duplicates and explain why") == "other"
@@ -48,6 +50,16 @@ test "the notes a request is about" {
     assert s.meant("zebra", 3).len() == 0
 }
 
+test "a note that only names a thing is not about it" {
+    let s = Shelf.new()
+    let long = "One day we went to the sea and it rained. "
+    for _ in 0..4 { long = "$long$long" }
+    s.put(1, "a", std.bytes.of_str("# Trip\n\n${long}The heat came back."))
+    assert ids(s.meant("heat", 1)) == [1]
+    s.put(2, "b", b"# Rod\n\nThe heat runs along it.")
+    assert ids(s.meant("heat", 1)) == [2]
+}
+
 test "notes that say the same are found" {
     let s = Shelf.new()
     s.put(1, "a", b"# Heat\n\nHeat flows from hot to cold and never the other way by itself.")
@@ -72,4 +84,13 @@ test "notes come together with every word and no paragraph twice" {
     let r = s.merge("", [3])
     assert r.left == 1
     assert r.text == "# Again\n\nThis paragraph is here two times.\n\nSomething else.\n"
+}
+
+test "a heading whose text stood before goes with it" {
+    let s = Shelf.new()
+    s.put(1, "a", b"# Heat\n\nIt flows from hot to cold, and never back.\n\n## Law\n\nThe faster the steeper the difference is there.\n\n## Open\n")
+    s.put(2, "b", b"# Heat\n\nIt flows from hot to cold, and never back.\n\n## Law\n\nThe faster the steeper the difference is there.\n\n## Mine\n\nThe faster the steeper the difference is there.\n")
+    let w = s.merge("All", [1, 2])
+    assert w.left == 3
+    assert w.text == "# All\n\n## Heat\n\nIt flows from hot to cold, and never back.\n\n### Law\n\nThe faster the steeper the difference is there.\n\n### Open\n\n## Heat\n\n### Mine\n"
 }

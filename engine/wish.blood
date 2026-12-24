@@ -32,12 +32,12 @@ pub fn wish(ask: str) -> Wish {
     if left == 1 && (first == "undo" || first == "revert") || left == 2 && first == "undo" && words[at + 1].one(HERE) { return Wish { kind: "undo", about: "" } }
     if left == 1 && first == "help" || (folded(t).to_str() ?? "").starts_with("what can you do") || (folded(t).to_str() ?? "").starts_with("what can i ask") { return Wish { kind: "help", about: "" } }
     // Duplicates are asked for in many ways, all with one of these words.
-    let twins = words[at..words.len()].any { w => w.one("duplicate duplicates duplicated dedup dedupe deduplicate dedups repeats") }
+    let twins = words[at..words.len()].any { w => w.one("duplicate duplicates duplicated dedup dedupe deduplicate dedups repeats repeated twice") }
     if twins {
         let about = "all"
         for w in words[at..words.len()] {
             if w.one("this current open") { about = "this" }
-            let known = w.one(POLITE) || w.one(LEADS) || w.one(EVERY) || w.one(HERE) || w.one("duplicate duplicates duplicated dedup dedupe deduplicate dedups repeats find show remove delete list check any there do have get rid which what clean paragraphs paragraph lines text same a")
+            let known = w.one(POLITE) || w.one(LEADS) || w.one(EVERY) || w.one(HERE) || w.one("duplicate duplicates duplicated dedup dedupe deduplicate dedups repeats repeated twice stands stand is are written appears out take find show remove delete list check any there do have get rid which what clean paragraphs paragraph lines text same a")
             if !known { return other }
         }
         return Wish { kind: "twins", about }
@@ -101,15 +101,28 @@ pub fn Shelf.meant(mut s: Shelf, about: str, now: u32) -> Vec<Meant> {
             each_word(std.bytes.of_str(about)) { w, _, _ => if !is_one(std.bytes.of_str(w), COMMON) && !words.contains(stem(w)) { words.push(stem(w)) } }
             if words.len() == 0 { return out }
             // The ones a search would put first come first.
+            let near: Vec<u32> = []
             for h in s.search("$about ", s.docs.len()) {
-                let p = (s.place.get_cloned(h.id) ?? continue).to_u64()
-                let all = words.all { w => s.terms.get_cloned(w) is .Some(t) && s.docs[p].terms.any { x => x.0 == t } }
-                if all { ids.push(h.id) }
+                let d = s.docs[(s.place.get_cloned(h.id) ?? continue).to_u64()]
+                let has = words.all { w => s.terms.get_cloned(w) is .Some(t) && d.terms.any { x => x.0 == t } }
+                if !has { continue }
+                near.push(h.id)
+                let dwells = words.all { w => d.dwells(w) }
+                if dwells { ids.push(h.id) }
             }
+            if ids.len() == 0 { ids = near }
         }
     }
     for id in ids { if s.place.get_cloned(id) is .Some(p) { out.push(Meant { id, title: s.docs[p.to_u64()].title.clone() }) } }
     out
+}
+
+/// Whether a note is about a word, more than that it only has it: it is in the title, or one word in a hundred.
+priv fn Doc.dwells(d: Doc, w: str) -> bool {
+    let (named, times, all) = (false, 0u64, 0u64)
+    each_word(std.bytes.of_str(d.title)) { x, _, _ => if stem(x) == w { named = true } }
+    each_word(std.bytes.of_str(d.text)) { x, _, _ => all += 1; if stem(x) == w { times += 1 } }
+    named || times * 100 >= all
 }
 
 /// Two notes that say the same. `kind` is same, inside when all of `less` stands in `more`, or close;
@@ -242,6 +255,32 @@ priv fn feet(t: [u8]) -> Vec<str> {
     out
 }
 
+/// A heading that waits for something to stand under it. `lost` when what stood there was left out.
+priv struct Head { level: u64, text: str, lost: bool = false }
+
+/// Lets go of the headings from `level` on, because the next one ends them. One is dropped when all that stood
+/// under it was left out and its words stood over something before.
+priv fn settle(mut out: str, mut heads: Vec<Head>, mut known: Map<str, bool>, level: u64) {
+    while heads.len() > 0 && heads[heads.len() - 1].level >= level {
+        let h = heads[heads.len() - 1]
+        if h.lost && known.get_cloned(title_of(h.text)) is .Some(_) { heads.items.truncate(heads.len() - 1); continue }
+        stand(mut out, mut heads, mut known)
+    }
+}
+
+/// Writes the headings that wait.
+priv fn stand(mut out: str, mut heads: Vec<Head>, mut known: Map<str, bool>) {
+    for h in heads { out.push("\n${h.text}\n"); known.insert(title_of(h.text), true) }
+    heads.clear()
+}
+
+/// The words of a heading, without its marks.
+priv fn title_of(s: str) -> str {
+    let k: u64 = 0
+    while k < s.len() && s.byte(k) == '#' { k += 1 }
+    "# ${std.text.trim(s[k..s.len()])}"
+}
+
 /// Puts notes one after the other under one title, each as a section. No word is written anew: a paragraph
 /// that stood in one of them already is left out, and footnotes with one name get two. With no title, the
 /// notes keep their own headings, which for one note just takes its repeats out.
@@ -249,13 +288,15 @@ pub fn Shelf.merge(s: Shelf, title: str, ids: [u32]) -> Whole {
     let out = if title.len() > 0 { "# $title\n" } else { "" }
     let seen: Vec<str> = []
     let known: Map<str, bool> = Map.new()
+    let heads: Vec<Head> = []
     let left: u64 = 0
     let number: u64 = 0
     for id in ids {
         let d = s.docs[(s.place.get_cloned(id) ?? continue).to_u64()]
         number += 1
         let t = std.bytes.of_str(d.source)
-        if title.len() > 0 { out.push("\n## ${d.title}\n") }
+        settle(mut out, mut heads, mut known, 0)
+        if title.len() > 0 { heads.push(Head { level: 0, text: "## ${d.title}" }) }
         let names: Vec<(str, str)> = []
         for f in feet(t) { if seen.contains(f) { names.push((f.clone(), "$f-$number")) } else { seen.push(f.clone()) } }
         let list = parts(t)
@@ -264,22 +305,26 @@ pub fn Shelf.merge(s: Shelf, title: str, ids: [u32]) -> Whole {
             let body = std.text.from_utf8_lossy(t[p.from..p.to])
             if p.head > 0 {
                 let words = body[p.head..body.len()].clone()
-                if title.len() == 0 { out.push("\n$body\n"); continue }
-                if i == 0 && std.text.trim(words) == d.title { continue }
-                out.push("\n")
-                for _ in 0..std.num.min(std.num.max(p.head + 1, 3), 6) { out.push("#") }
-                out.push("$words\n")
+                if title.len() > 0 && i == 0 && std.text.trim(words) == d.title { continue }
+                settle(mut out, mut heads, mut known, p.head)
+                let marks = if title.len() == 0 { p.head } else { std.num.min(std.num.max(p.head + 1, 3), 6) }
+                let text = ""
+                for _ in 0..marks { text.push("#") }
+                text.push(words)
+                heads.push(Head { level: p.head, text })
                 continue
             }
             if !p.fixed { for n in names { body = std.text.replace(body, "[^${n.0}]", "[^${n.1}]") } }
             // What goes on from a part keeps it there.
             let held = i + 1 < list.len() && list[i + 1].head == 0 && t[list[i + 1].from] == ' '
             if gist(std.bytes.of_str(body)) is .Some(g) {
-                if known.get_cloned(g) is .Some(_) && !held { left += 1; continue }
+                if known.get_cloned(g) is .Some(_) && !held { left += 1; for h in mut heads { h.lost = true }; continue }
                 known.insert(g.clone(), true)
             }
+            stand(mut out, mut heads, mut known)
             out.push("\n$body\n")
         }
     }
+    settle(mut out, mut heads, mut known, 0)
     Whole { text: if title.len() == 0 { "${std.text.trim(out)}\n" } else { out }, left }
 }

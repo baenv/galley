@@ -10,6 +10,9 @@ final class Store {
     struct Text { let text: String, print: Data? }
     enum Saved { case done(Data), empty, failed(String) }
 
+    /// A note in the Trash: where it was, and where it lies.
+    struct Gone { let id: UInt32, from: URL, to: URL }
+
     let folder: URL
     private(set) var notes: [UInt32: Note] = [:]
     /// Notes whose text came or changed, and notes that went. Texts that only we changed are not told.
@@ -55,10 +58,30 @@ final class Store {
         }
     }
 
+    struct Copy { let file: String, text: String }
+    /// Copies every note that is here into a new folder, as Markdown, and tells what each copy is called.
+    func copies(to dir: URL, then: @escaping ([UInt32: Copy]?) -> Void) {
+        work.async {
+            var out: [UInt32: Copy] = [:], taken: Set<String> = []
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                for (id, f) in self.files where !f.pending {
+                    guard let u = f.url, let t = self.load(u) else { continue }
+                    var name = Store.stem(u) + ".md", n = 1
+                    while !taken.insert(name.lowercased()).inserted { n += 1; name = "\(Store.stem(u)) \(n).md" }
+                    try t.text.write(to: dir.appendingPathComponent(name), atomically: false, encoding: .utf8)
+                    out[id] = Copy(file: name, text: t.text)
+                }
+            } catch { out = [:]; DispatchQueue.main.async { then(nil) }; return }
+            DispatchQueue.main.async { then(out) }
+        }
+    }
+
     /// A new note. It gets a file once it has a word in it.
-    func add() -> UInt32 {
+    @discardableResult func add(_ known: (UInt32) -> Void = { _ in }) -> UInt32 {
         let id = work.sync { () -> UInt32 in last += 1; files[last] = File(); return last }
         notes[id] = Note(id: id, name: "Untitled", changed: Date(), pending: false)
+        known(id)
         onList?()
         return id
     }
@@ -83,7 +106,7 @@ final class Store {
     }
 
     /// Moves a note to the Trash. Answers where it lies there and where it was, so that it can be put back.
-    func trash(_ id: UInt32, then: @escaping ((from: URL, to: URL)?) -> Void) {
+    func trash(_ id: UInt32, then: @escaping (Gone?) -> Void) {
         work.async {
             var lies: NSURL?
             var was: URL?
@@ -95,14 +118,19 @@ final class Store {
                 self.notes[id] = nil
                 self.onTexts?([], [id])
                 self.onList?()
-                then(was.flatMap { w in (lies as URL?).map { (w, $0) } })
+                then(was.flatMap { w in (lies as URL?).map { Gone(id: id, from: w, to: $0) } })
             }
         }
     }
 
-    func putBack(_ t: (from: URL, to: URL), then: @escaping () -> Void) {
+    /// Puts a note back as the same note, so that what was done to it before can still be undone.
+    func putBack(_ t: Gone, then: @escaping () -> Void) {
         work.async {
-            do { try FileManager.default.moveItem(at: t.to, to: self.free(t.from.deletingPathExtension().lastPathComponent, t.from.pathExtension)) }
+            do {
+                let u = self.free(t.from.deletingPathExtension().lastPathComponent, t.from.pathExtension)
+                try FileManager.default.moveItem(at: t.to, to: u)
+                if self.files[t.id] == nil { self.files[t.id] = File(url: u) }
+            }
             catch { self.say("The note could not be put back: \(error.localizedDescription)") }
             self.scan()
             DispatchQueue.main.async(execute: then)

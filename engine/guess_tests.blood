@@ -94,6 +94,20 @@ more paragraph|the bastille fell in july.
 heading|why it matters
 paragraph|it ended feudal rights and spread the idea that power comes from citizens") == "" }
 
+test "reads rough notes: formulas" { assert misread(r"heading|## Separating
+paragraph|With both ends of a rod of length $\pi$ held at zero, only $\lambda = n^2$ is possible, and each $n$ gives one solution, $\sin(nx)\, e^{-n^2 k t}$.
+
+paragraph|The factor $e^{-n^2 k t}$ kills the quick wiggles first, which is why heat smooths everything out.") == "" }
+
+test "reads rough notes: after a marked list" { assert misread(r"title|Lecture 3
+paragraph heading|heat in a rod
+
+heading|things to remember
+bullet|- the rod is thin
+bullet|- the ends are cold
+
+paragraph|and one more line here") == "" }
+
 /// The lines that are read as something else than they are.
 priv fn misread(want: str) -> str {
     let source = std.bytes.Bytes.new()

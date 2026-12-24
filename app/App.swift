@@ -2,24 +2,30 @@ import AppKit
 
 /// The one window: the notes on the left, and the open one on its page, where it is typed and read.
 final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation, NSSplitViewDelegate {
-    private let desk: Desk, proof: Desk, shelf = Shelf()
-    private var store: Store
+    let desk: Desk, proof: Desk, shelf = Shelf()
+    var store: Store
     private var place: Place
 
-    private var window: NSWindow!
+    var window: NSWindow!
     private let split = Split()
     private let side = Pane(), middle = Pane()
-    private let search = Box("search notes", hint: "⌘⇧O")
+    let search = Box("search notes", hint: "⌘⇧O")
+    private let head = Masthead()
     private let list = List("Notes", keeps: true), kin = List("Links of this note", keeps: false)
-    private let paper: Paper, editor: Editor
+    let paper: Paper, editor: Editor
     private let counts = Label()
     private var state = "" { didSet { count() } }
     private let strip = Strip()
+    let chat = Chat()
+    /// The checks run without a window on the screen.
+    var shown = true
+    /// Whether Claude Code is on this Mac.
+    private(set) var hasClaude = false
     private var auto: Press!, move: Press!, make: Press!, format: Press!, pdfs: Press!, texs: Press!
     private let place_ = Label("", Ink.faint, Face.plain(11))
 
     // The open note.
-    private var now: UInt32?
+    var now: UInt32?
     private var seen: Data?
     private var named: String?
     private var dirty = false
@@ -27,7 +33,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var facts = Desk.Facts()
     private var pictures: [String: CGImage] = [:], missing: Set<String> = []
 
-    private var titles: [UInt32: Shelf.Title] = [:]
+    var titles: [UInt32: Shelf.Title] = [:]
     private var known = ""
     private var hits: [Shelf.Hit]?
     private var near = Shelf.Kin()
@@ -76,8 +82,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         window.setFrameAutosaveName("main")
         build()
         window.contentView = split
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if shown { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
         layOut()
         listen()
         store.look()
@@ -94,21 +99,24 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         make = Press("new note", .bone, .boxed, tip: "Start a note (Command N)") { [weak self] in self?.newNote(nil) }
         move = Press("", nil, .quiet) { [weak self] in self?.moveToCloud() }
         side.paint = { s in
-            Stroke.stain(min(s.width, 260), 230)
-            "GALLEY".ink(Ink.accent, Face.torn(46)).draw(at: CGPoint(x: 18, y: 34))
             Ink.line.setFill()
             CGRect(x: 20, y: s.height - 58, width: s.width - 40, height: 1).fill()
         }
-        for v in [search, make!, list, kin, place_, move!] { side.addSubview(v) }
+        for v in [head, search, make!, list, kin, place_, move!] { side.addSubview(v) }
         side.place = { [weak self] _, s in self?.placeSide(s) }
 
         format = Press("format", .needle, .boxed, tip: "Give the lines of this note their marks, words untouched (Shift Command F)") { [weak self] in self?.formatNote(nil) }
         auto = Press("format as i type", nil, .quiet, tip: "Marks are added a moment after you stop typing. Undo takes them off.") { [weak self] in self?.toggleTyping(nil) }
         pdfs = Press("save pdf", .page, .boxed, tip: "This note as a PDF, black on white (Command E)") { [weak self] in self?.savePDF(nil) }
         texs = Press("save tex", .spine, .boxed, tip: "This note as a LaTeX file (Shift Command E)") { [weak self] in self?.saveTeX(nil) }
-        for v in [paper, format!, auto!, counts, pdfs!, texs!, strip] { middle.addSubview(v) }
+        for v in [paper, format!, auto!, counts, pdfs!, texs!, strip, chat] { middle.addSubview(v) }
         counts.alignment = .right
         middle.place = { [weak self] _, s in self?.placeMiddle(s) }
+        chat.onSize = { [weak self] in self?.middle.needsLayout = true }
+        chat.onAsk = { [weak self] in self?.ask($0) }
+        chat.onOpen = { [weak self] in self?.open($0) }
+        chat.onLeave = { [weak self] in self.map { s in _ = s.window.makeFirstResponder(s.editor) } }
+        Claude.look { [weak self] in self?.hasClaude = $0 }
         strip.onSize = { [weak self] in self?.middle.needsLayout = true }
         showPlace()
         showTyping()
@@ -131,15 +139,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         counts.frame = CGRect(x: from, y: 19, width: max(0, pdfs.frame.minX - 18 - from), height: 18)
         counts.isHidden = counts.frame.width < 70
         let h = strip.wanted
-        strip.frame = CGRect(x: 0, y: s.height - h, width: s.width, height: h)
+        let c = chat.wanted(s.height)
+        chat.frame = CGRect(x: 0, y: s.height - c, width: s.width, height: c)
+        strip.frame = CGRect(x: 0, y: s.height - c - h, width: s.width, height: h)
         strip.isHidden = h == 0
-        paper.frame = CGRect(x: 0, y: 56, width: s.width, height: max(0, s.height - 56 - h))
+        paper.frame = CGRect(x: 0, y: 56, width: s.width, height: max(0, s.height - 56 - h - c))
     }
 
     private func placeSide(_ s: CGSize) {
-        search.frame = CGRect(x: 20, y: 104, width: s.width - 40, height: 32)
-        make.frame = CGRect(x: 20, y: 146, width: make.intrinsicContentSize.width, height: 28)
-        let foot: CGFloat = 58, top: CGFloat = 184, room = s.height - foot - top
+        head.frame = CGRect(x: 0, y: 0, width: min(s.width, 260), height: 230)
+        search.frame = CGRect(x: 20, y: 114, width: s.width - 40, height: 32)
+        make.frame = CGRect(x: 20, y: 156, width: make.intrinsicContentSize.width, height: 28)
+        let foot: CGFloat = 58, top: CGFloat = 194, room = s.height - foot - top
         let k = hits == nil && now != nil ? min(kin.height + 8, max(80, room * 0.45)) : 0
         kin.isHidden = k == 0
         kin.frame = CGRect(x: 0, y: s.height - foot - k, width: s.width, height: k)
@@ -218,7 +229,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         return s < 90 ? "now" : s < 5400 ? "\(Int(s / 60 + 0.5))m" : s < 129_600 ? "\(Int(s / 3600 + 0.5))h" : s < 86400 * 60 ? "\(Int(s / 86400 + 0.5))d" : "\(Int(s / 86400 / 30.4))mo"
     }
 
-    private func find(_ words: String) {
+    func find(_ words: String) {
         if words.trimmingCharacters(in: .whitespaces).isEmpty { hits = nil; listed(); side.needsLayout = true; return }
         shelf.search(words) { [weak self] h in
             guard let self, search.stringValue == words else { return }
@@ -233,7 +244,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     }
 
     /// Takes in the titles of all notes, which is what links go by.
-    private func learn(_ t: [Shelf.Title]) {
+    func learn(_ t: [Shelf.Title]) {
         titles = Dictionary(t.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let list = t.sorted { $0.id < $1.id }.map { "\($0.id)\t\($0.spoken ? 1 : 0)\t\($0.title)\n" }.joined()
         if list != known { known = list; desk.know(list); if now != nil { set() }; listed() }
@@ -264,7 +275,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     // MARK: Opening and keeping
 
-    private func open(_ id: UInt32) {
+    func open(_ id: UInt32) {
         guard id != now else { return }
         leave()
         now = id
@@ -276,6 +287,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             set()
             return
         }
+        // What is typed before the text is here would go into the note that was open.
+        editor.isEditable = false
         store.read(id) { [weak self] t in
             guard let self, now == id else { return }
             editor.isEditable = true
@@ -329,7 +342,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         pauser = .scheduledTimer(withTimeInterval: 1.4, repeats: false) { [weak self] _ in self?.paused() }
     }
 
-    private func save(name: String? = nil) {
+    func save(name: String? = nil) {
         guard let id = now, dirty else { return }
         saver?.invalidate()
         dirty = false
@@ -402,9 +415,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private func start(_ text: String) {
         search.stringValue.isEmpty ? () : search.clear()
         leave()
-        let id = store.add()
-        now = id
         started = true
+        // It is the open note before the list hears of it, or the list would open it over what is typed.
+        store.add { now = $0 }
         seen = nil
         named = ""
         editor.isEditable = true
@@ -533,6 +546,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     // MARK: Commands
 
     @objc func newNote(_ s: Any?) { start("") }
+    @objc func askGalley(_ s: Any?) { chat.focus() }
+    @objc func toggleClaude(_ s: Any?) { mayClaude.toggle() }
     @objc func findNotes(_ s: Any?) { window.makeFirstResponder(search) }
     @objc func formatNote(_ s: Any?) { shape(all: true); if suggests { suggest(all: true) } }
     @objc func toggleTyping(_ s: Any?) { types.toggle(); showTyping() }
@@ -573,18 +588,22 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     @objc func savePDF(_ s: Any?) {
         ask("pdf") { [self] u in
-            do { try printed { n in try pdf(desk, pages: n, title: title()) { self.pictures[$0] }.write(to: u) }; wrote(u) } catch { strip.say("The PDF could not be saved: \(error.localizedDescription)") }
+            do { try pdf(to: u); wrote(u) } catch { strip.say("The PDF could not be saved: \(error.localizedDescription)") }
         }
     }
 
     @objc func saveTeX(_ s: Any?) {
         ask("tex") { [self] u in
-            do { try printed { _ in try tex(to: u) }; wrote(u) } catch { strip.say("The LaTeX file could not be saved: \(error.localizedDescription)") }
+            do { try tex(to: u); wrote(u) } catch { strip.say("The LaTeX file could not be saved: \(error.localizedDescription)") }
         }
     }
 
+    func pdf(to u: URL) throws { try printed { n in try galley.pdf(desk, pages: n, title: title()) { self.pictures[$0] }.write(to: u) } }
+
+    func tex(to u: URL) throws { try printed { _ in try source(to: u) } }
+
     /// Writes the LaTeX file, and the pictures it needs in a folder beside it. No other file there is written over.
-    private func tex(to u: URL) throws {
+    private func source(to u: URL) throws {
         var t = desk.latex
         for name in Set(facts.images) where pictures[name] != nil {
             let from = store.folder.appendingPathComponent(name.removingPercentEncoding ?? name), dir = u.deletingLastPathComponent().appendingPathComponent("images", isDirectory: true)
@@ -604,6 +623,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         switch i.action {
         case #selector(toggleTyping(_:)): i.state = types ? .on : .off
         case #selector(toggleIdeas(_:)): i.state = suggests && Writer.off == nil ? .on : .off; return Writer.off == nil
+        case #selector(toggleClaude(_:)): i.state = mayClaude ? .on : .off; return hasClaude
         case #selector(useIdea(_:)): return !ideas.isEmpty
         case #selector(savePDF(_:)), #selector(saveTeX(_:)), #selector(formatNote(_:)), #selector(finder(_:)), #selector(trash(_:)): return i.tag > 0 || now != nil
         case #selector(toggleSide(_:)): i.title = side.isHidden ? "Show Notes" : "Hide Notes"
@@ -626,9 +646,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             top.submenu = m
             bar.addItem(top)
         }
-        menu("Galley", [("About Galley", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), ("", nil, ""), ("Hide Galley", #selector(NSApplication.hide(_:)), "c h"), ("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "co h"), ("", nil, ""), ("Quit Galley", #selector(NSApplication.terminate(_:)), "c q")])
+        menu("Galley", [("About Galley", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), ("", nil, ""), ("Claude May Read My Notes", #selector(toggleClaude(_:)), ""), ("", nil, ""), ("Hide Galley", #selector(NSApplication.hide(_:)), "c h"), ("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "co h"), ("", nil, ""), ("Quit Galley", #selector(NSApplication.terminate(_:)), "c q")])
         menu("File", [("New Note", #selector(newNote(_:)), "c n"), ("", nil, ""), ("Save PDF", #selector(savePDF(_:)), "c e"), ("Save LaTeX File", #selector(saveTeX(_:)), "cs e"), ("", nil, ""), ("Show Note in Finder", #selector(finder(_:)), ""), ("Show Notes Folder", #selector(folder(_:)), ""), ("", nil, ""), ("Move Note to Trash", #selector(trash(_:)), "")])
-        menu("Edit", [("Undo", Selector(("undo:")), "c z"), ("Redo", Selector(("redo:")), "cs z"), ("", nil, ""), ("Cut", #selector(NSText.cut(_:)), "c x"), ("Copy", #selector(NSText.copy(_:)), "c c"), ("Paste", #selector(NSText.paste(_:)), "c v"), ("Select All", #selector(NSText.selectAll(_:)), "c a"), ("", nil, ""), ("Search All Notes", #selector(findNotes(_:)), "cs o"), ("Find in This Note", #selector(NSTextView.performFindPanelAction(_:)), "c f")])
+        menu("Edit", [("Undo", Selector(("undo:")), "c z"), ("Redo", Selector(("redo:")), "cs z"), ("", nil, ""), ("Cut", #selector(NSText.cut(_:)), "c x"), ("Copy", #selector(NSText.copy(_:)), "c c"), ("Paste", #selector(NSText.paste(_:)), "c v"), ("Select All", #selector(NSText.selectAll(_:)), "c a"), ("", nil, ""), ("Ask Galley", #selector(askGalley(_:)), "c k"), ("Search All Notes", #selector(findNotes(_:)), "cs o"), ("Find in This Note", #selector(NSTextView.performFindPanelAction(_:)), "c f")])
         bar.items.last?.submenu?.items.last?.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
         menu("Format", [("Format Note", #selector(formatNote(_:)), "cs f"), ("Format as I Type", #selector(toggleTyping(_:)), ""), ("", nil, ""), ("Suggest Formulas", #selector(toggleIdeas(_:)), ""), ("Use Suggested Formula", #selector(useIdea(_:)), "c \r")])
         menu("View", [("Hide Notes", #selector(toggleSide(_:)), "tc s"), ("", nil, ""), ("Larger Text", #selector(larger(_:)), "c +"), ("Smaller Text", #selector(smaller(_:)), "c -"), ("Normal Size", #selector(fits(_:)), "c 0")])
