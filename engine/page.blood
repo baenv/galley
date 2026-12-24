@@ -186,7 +186,13 @@ priv fn Row.pieces(mut r: Row, f: Fonts, t: Type, n: Note, first: u64, to: u64, 
         let link = if p.link > 0 { p.link - base } else { 0 }
         let s = n.text.view_of()[p.from..if p.op is .Foot { p.from } else { p.to }]
         match p.op {
-            .Text => r.text(f, t, s, p.style, link, tone),
+            .Text => {
+                r.text(f, t, s, p.style, link, tone)
+                if i + 1 < to && p.style != n.pieces[i + 1].style {
+                    let q = n.pieces[i + 1]
+                    r.lean(f, t, p.style, if q.op is .Text && q.to > q.from { n.text.view_of()[q.from] } else { 0 })
+                }
+            }
             .Math => {
                 let made: Option<Formula> = try { Option.Some(f.math.set(s, t.math, false)?) } catch { BadMath { why } => { problems.push(Problem { from: p.src.to_u64(), to: p.src.to_u64() + s.len() + 2, text: why }); Option<Formula>.None } }
                 if made is .Some(m) { r.formula(f, m, t.math, tone, p.style, link) } else { r.text(f, t, s, p.style | CODED, 0, WRONG) }

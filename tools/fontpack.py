@@ -1,8 +1,8 @@
 """Writes fonts/<name>.gm, the numbers the engine sets type with, from fonts/<name>.otf.
 
 Run it when a font changes: /usr/bin/python3 tools/fontpack.py. Fonts whose pack is newer are skipped.
-All integers are little-endian. Layout: "GLM1", upem, glyph count, ascender, descender (16 bits each),
-advances (u16 each), ink bottom and top (2 x i16 each), then three tables that start with a u32 count:
+All integers are little-endian. Layout: "GLM2", upem, glyph count, ascender, descender (16 bits each),
+advances (u16 each), ink bottom, top and right edge (3 x i16 each), then three tables that start with a u32 count:
 code point ranges (start, end, first glyph: u32 each), kerning (left << 16 | right as u32, value as i32)
 sorted by key, and ligatures (left, right, result, 0: u16 each)."""
 import glob
@@ -37,7 +37,7 @@ def pack(path):
     gid = {n: i for i, n in enumerate(order)}
     glyphs = font.getGlyphSet()
     cmap = font.getBestCmap()
-    out = bytearray(b"GLM1")
+    out = bytearray(b"GLM2")
     out += struct.pack("<HHhh", font["head"].unitsPerEm, len(order), font["hhea"].ascent, font["hhea"].descent)
     for n in order:
         out += struct.pack("<H", font["hmtx"][n][0])
@@ -45,7 +45,7 @@ def pack(path):
         pen = BoundsPen(glyphs)
         glyphs[n].draw(pen)
         b = pen.bounds or (0, 0, 0, 0)
-        out += struct.pack("<hh", int(b[1] // 1), int(-(-b[3] // 1)))
+        out += struct.pack("<hhh", int(b[1] // 1), int(-(-b[3] // 1)), int(-(-b[2] // 1)))
 
     ranges = []
     for cp in sorted(cmap):

@@ -232,9 +232,11 @@ class Pane: NSView {
     var ground: NSColor = Ink.ground { didSet { needsDisplay = true } }
     var place: ((Pane, CGSize) -> Void)?
     var paint: ((CGSize) -> Void)?
+    /// An icon at the foot of the pane.
+    var icon: (Icon, Icon.Tint)?
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
     override func layout() { super.layout(); place?(self, bounds.size) }
     override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); needsLayout = true; needsDisplay = true }
-    override func draw(_ dirty: NSRect) { ground.setFill(); dirty.fill(); paint?(bounds.size) }
+    override func draw(_ dirty: NSRect) { ground.setFill(); dirty.fill(); paint?(bounds.size); if let icon { icon.0.draw(in: CGRect(x: 20, y: bounds.height - 45, width: 13, height: 13), icon.1) } }
 }

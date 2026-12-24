@@ -33,6 +33,14 @@ final class Desk {
     var latex: String { String(decoding: take(galley_desk_latex(desk)), as: UTF8.self) }
     var facts: Facts { (try? JSONDecoder().decode(Facts.self, from: take(galley_desk_facts(desk)))) ?? Facts() }
 
+    struct Guess { let kind: String, sure: Int }
+
+    /// What each line that is not empty reads as, and how sure that is in hundredths.
+    func guess(_ text: String) -> [Guess] {
+        let n = Data(text.utf8).bytes { galley_desk_guess(desk, $0, $1) }
+        return String(decoding: take(n), as: UTF8.self).split(separator: "\n").map { let p = $0.split(separator: " "); return Guess(kind: String(p[0]), sure: p.count > 1 ? Int(p[1]) ?? 0 : 0) }
+    }
+
     /// Puts Markdown marks around lines, or answers nil when any word would come out changed.
     func shape(_ text: String, plan: String) -> String? {
         let n = Data(text.utf8).bytes { s, sn in Data(plan.utf8).bytes { p, pn in galley_desk_shape(desk, s, sn, p, pn) } }

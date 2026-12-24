@@ -109,6 +109,9 @@ final class Store {
         }
     }
 
+    /// Waits until everything asked for so far is done.
+    func settle() { work.sync {} }
+
     func url(_ id: UInt32) -> URL? { work.sync { files[id]?.url } }
 
     /// Copies a picture into the folder of pictures and answers the name a note calls it by.

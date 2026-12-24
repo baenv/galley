@@ -219,6 +219,20 @@ pub fn Row.text(mut r: Row, f: Fonts, t: Type, s: [u8], style: u8, link: u32, to
     r.word(f, face, t.size, tone, style, link, fresh, code || address)
 }
 
+/// TeX's italic correction: after a run in another cut, the room by which its last letter leans over its own width.
+/// LaTeX leaves it out before a full stop or a comma.
+pub fn Row.lean(mut r: Row, f: Fonts, t: Type, style: u8, next: u8) {
+    let face = styled(t, style)
+    if face == styled(t, 0) || next == '.' || next == ',' || r.items.len() == 0 { return }
+    let i = r.items.len() - 1
+    let it = r.items[i]
+    if !(it.kind is .Box) || it.inks == 0 || it.style != style { return }
+    let k = r.inks[(it.ink + it.inks - 1).to_u64()]
+    if k.face != face { return }
+    let over = f.faces[face.to_u64()].over(k.glyph.to_u16()) * k.size
+    if over > 0.0 { r.items[i].w += sp(over) }
+}
+
 priv fn is_relation(cp: u32) -> bool {
     cp == '=' || cp == '<' || cp == '>' || (cp >= 0x2264 && cp <= 0x226B) || (cp >= 0x2208 && cp <= 0x220C) || (cp >= 0x2282 && cp <= 0x2289)
         || (cp >= 0x2190 && cp <= 0x21D5) || (cp >= 0x223C && cp <= 0x2261) || cp == 0x221D || cp == 0x22A2 || cp == 0x22A8
@@ -333,8 +347,9 @@ pub fn Slab.add(mut s: Slab, r: Row, left: f32, width: f32, side: Side, emergenc
         if ends_cut { w += last.ends }
         let short = sp(width) - w
         let ratio: f64 = 0.0
-        if side is .Both && fil == 0 {
-            if short > 0 && stretch > 0 { ratio = short.to_f64() / stretch.to_f64() }
+        // The fill that ends a paragraph takes up what is left over, but a last line that is too long still shrinks.
+        if side is .Both {
+            if short > 0 && stretch > 0 && fil == 0 { ratio = short.to_f64() / stretch.to_f64() }
             if short < 0 && shrink > 0 { ratio = std.num.max(short.to_f64() / shrink.to_f64(), 0.0 - 1.0) }
         }
         let x = left + match side { .Middle => pt(short) / 2.0, .Right => pt(short), _ => 0.0 }

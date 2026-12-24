@@ -28,7 +28,7 @@ const NEAR: u64 = 0x2100
 
 /// One font. Every length is a part of the em.
 pub struct Face {
-    advance: Vec<f32>, low: Vec<f32>, high: Vec<f32>
+    advance: Vec<f32>, low: Vec<f32>, high: Vec<f32>, right: Vec<f32>
     ascent: f32 = 0.7, descent: f32 = 0.2
     near: Vec<u16>
     priv spans: Vec<Span>, priv pairs: Vec<u32>, priv kerns: Vec<f32>, priv joins: Vec<Join>
@@ -53,10 +53,10 @@ priv fn Reader.u32(mut r: Reader, d: [u8]) -> u32 fails { BadPack } {
     low | (r.u16(d)? << 16)
 }
 
-pub fn Face.blank() -> Face { Face { advance: [], low: [], high: [], near: [], spans: [], pairs: [], kerns: [], joins: [] } }
+pub fn Face.blank() -> Face { Face { advance: [], low: [], high: [], right: [], near: [], spans: [], pairs: [], kerns: [], joins: [] } }
 
 pub fn Face.read(d: [u8]) -> Face fails { BadPack } {
-    if d.len() < 12 || d[0] != 'G' || d[1] != 'L' || d[2] != 'M' || d[3] != '1' { fail BadPack { at: 0 } }
+    if d.len() < 12 || d[0] != 'G' || d[1] != 'L' || d[2] != 'M' || d[3] != '2' { fail BadPack { at: 0 } }
     let r = Reader { at: 4 }
     let em = r.u16(d)?.to_f32()
     let glyphs = r.u16(d)?.to_u64()
@@ -67,6 +67,7 @@ pub fn Face.read(d: [u8]) -> Face fails { BadPack } {
     for _ in 0..glyphs {
         f.low.push(r.i16(d)?.to_f32() / em)
         f.high.push(r.i16(d)?.to_f32() / em)
+        f.right.push(r.i16(d)?.to_f32() / em)
     }
     f.near = [0u16 for _ in 0..NEAR]
     for _ in 0..r.u32(d)?.to_u64() {
@@ -104,6 +105,9 @@ pub fn Face.glyph(f: Face, cp: u32) -> u16 {
 
 @inline
 pub fn Face.width(f: Face, g: u16) -> f32 { if g.to_u64() < f.advance.len() { f.advance[g.to_u64()] } else { 0.0 } }
+
+/// How far the ink of a glyph stands out past its width.
+pub fn Face.over(f: Face, g: u16) -> f32 { if g.to_u64() < f.right.len() { std.num.max(f.right[g.to_u64()] - f.advance[g.to_u64()], 0.0) } else { 0.0 } }
 
 pub fn Face.kern(f: Face, left: u16, right: u16) -> f32 {
     let key = (left.to_u32() << 16) | right.to_u32()

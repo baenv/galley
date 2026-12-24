@@ -20,6 +20,6 @@ test "a pack gives widths, kerning and ligatures" {
 }
 
 test "a cut pack is refused" {
-    let bad = (try Face.read(b"GLM1\x00\x04\xff\x00")).is_err()
+    let bad = (try Face.read(b"GLM2\x00\x04\xff\x00")).is_err()
     assert bad
 }
