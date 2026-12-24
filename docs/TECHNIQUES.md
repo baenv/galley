@@ -38,7 +38,7 @@ What each one solves for the writer, whether Galley uses it, and why.
 
 | Technique | What the writer gets | Kept | Why |
 |:--|:--|:-:|:--|
-| Shingles, runs of five words [10] | "Says the same" and "all of it stands in" | yes | `Shelf.twins`. Resemblance and containment answer two different questions a writer has |
+| Shingles, runs of five words [10] | "Says the same" and "all of it stands in" | yes | `Shelf.twins`. Resemblance and containment answer two different questions a writer has. The runs only find the pair: whether nothing would be lost is asked of every paragraph, to the letter, because `a + b` and `a - b` are the same words |
 | MinHash [10] | The same for millions of texts | no | It estimates. One person's notes are few enough to count every shared run |
 | Dropping repeated paragraphs by their words | A combined note without repeats | yes | `engine/wish.blood`. The first of each stays, and the answer says how many were left out |
 

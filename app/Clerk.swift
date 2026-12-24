@@ -56,7 +56,7 @@ extension App {
                 // It may have been opened in the meantime, and then it is the page that has to change.
                 if e.id == now { rest = [e] + rest; next(); return }
                 guard let t, t.text == e.was else { left.append(name(e.id)); next(); return }
-                store.save(e.id, e.to, seen: t.print) { [weak self] r in
+                store.save(e.id, e.to, seen: t.seen) { [weak self] r in
                     guard let self else { return }
                     if case .done = r { done.append(e); shelf.change(put: [(e.id, store.notes[e.id]?.name ?? "Untitled", e.to)]) { self.learn($0) } } else { left.append(name(e.id)) }
                     next()
@@ -75,7 +75,9 @@ extension App {
                 then(gone)
                 return
             }
-            if id == now { save(); now = nil; left = true; editor.open("") }
+            // Words that are on no disk yet do not go with it.
+            guard ready(id) else { next(); return }
+            if id == now { shut(); left = true }
             store.trash(id) { t in if let t { gone.append(t) }; next() }
         }
         next()
@@ -214,27 +216,31 @@ extension App {
     private func twins(_ t: Talk) {
         t.step = "comparing every note with every other"
         chat.show(t)
-        shelf.twins { [weak self] all in
-            guard let self else { return }
+        texts(Array(store.notes.keys)) { [weak self] texts in self?.shelf.twins { [weak self] all in self?.twins(all, texts, t) } }
+    }
+
+    private func twins(_ all: [Shelf.Twin], _ texts: [UInt32: String], _ t: Talk) {
             func age(_ id: UInt32) -> Date { store.notes[id]?.changed ?? .distantPast }
-            var out: [(id: UInt32, why: String)] = [], close: [Shelf.Twin] = []
+            var out: [(id: UInt32, stay: UInt32, why: String)] = [], close: [Shelf.Twin] = []
             for w in all {
                 // Of two that say the same, the one that was changed last stays.
                 let (stay, go) = w.kind == "same" && age(w.less) > age(w.more) ? (w.less, w.more) : (w.more, w.less)
                 if out.contains(where: { $0.id == go || $0.id == stay && w.kind != "close" }) { continue }
-                if w.kind == "close" { close.append(w) } else { out.append((go, (w.kind == "same" ? "says the same as " : "all of it stands in ") + name(stay))) }
+                if w.kind == "close" { close.append(w) } else { out.append((go, stay, (w.kind == "same" ? "says the same as " : "all of it stands in ") + name(stay))) }
             }
             close.removeAll { c in out.contains { $0.id == c.more || $0.id == c.less } }
             guard !out.isEmpty || !close.isEmpty else { finish(t, "No two notes say the same."); return }
             if !out.isEmpty {
                 t.choices.append(Talk.Choice(question: "Which of these may go to the Trash?", options: out.map { (self.name($0.id), $0.why) }, many: true, go: "move to the trash") { [weak self] picked in
                     guard let self else { return }
-                    let ids = picked.map { out[$0].id }, names = ids.map(name)
-                    discard(ids) { gone in self.finish(t, "\(self.count(gone.count)) \(gone.count == 1 ? "is" : "are") in the Trash.", Deed(trashed: gone), changed: names) }
+                    let ids = picked.map { out[$0].id }
+                    throwAway(ids, texts, for: Dictionary(uniqueKeysWithValues: picked.map { (out[$0].id, out[$0].stay) })) { [weak self] gone, names, left in
+                        self?.finish(t, "\(self?.count(gone.count) ?? "") \(gone.count == 1 ? "is" : "are") in the Trash.\(left)", Deed(trashed: gone), changed: names)
+                    }
                 })
             }
             for c in close.prefix(3) {
-                t.choices.append(Talk.Choice(question: "\(name(c.less)) and \(name(c.more)) are close", options: [("combine them into a new note", "\(c.share)% of \(name(c.less)) stands in the other"), ("leave them", nil)], many: false, go: "") { [weak self] picked in
+                t.choices.append(Talk.Choice(question: "\(name(c.less)) and \(name(c.more)) are close", options: [("combine them into a new note", "\(c.share)% of the words of \(name(c.less)) stand in the other"), ("leave them", nil)], many: false, go: "") { [weak self] picked in
                     guard let self, picked == [0] else { self?.chat.show(t); return }
                     let n = Talk("combine \(name(c.more)) and \(name(c.less))")
                     chat.add(n)
@@ -242,7 +248,6 @@ extension App {
                 })
             }
             finish(t, out.isEmpty ? "No two notes say the same, but some are close." : "\(count(out.count)) \(out.count == 1 ? "stands" : "stand") in another one as a whole.")
-        }
     }
 
     private func combine(_ ids: [UInt32], _ about: String, _ t: Talk) {
@@ -253,7 +258,7 @@ extension App {
         let title = about == "all" ? "All Notes" : named ? ids.count > 3 ? "\(name(ids[0])) and \(ids.count - 1) more" : ids.map(name).joined(separator: " and ") : "Notes about \(words)"
         t.step = "putting \(count(ids.count)) together"
         chat.show(t)
-        shelf.merge(title, ids) { [weak self] w in
+        texts(ids) { [weak self] texts in self?.shelf.merge(title, ids) { [weak self] w in
             guard let self else { return }
             guard !w.text.isEmpty else { finish(t, "These notes could not be combined."); return }
             create(w.text, title) { [weak self] new in
@@ -264,10 +269,36 @@ extension App {
                 var deed = Deed(made: [(new, w.text)], back: back)
                 t.choices = [Talk.Choice(question: "And the \(ids.count) notes it was made of?", options: [("keep them", nil), ("move them to the trash", names.prefix(6).joined(separator: ", ") + (names.count > 6 ? " and \(names.count - 6) more" : ""))], many: false, go: "") { [weak self] picked in
                     guard let self, picked == [1] else { self?.chat.show(t); return }
-                    discard(ids) { gone in deed.trashed = gone; self.finish(t, t.answer + " The \(gone.count) old ones are in the Trash.", deed, changed: names) }
+                    throwAway(ids, texts, for: Dictionary(uniqueKeysWithValues: ids.map { ($0, new) })) { [weak self] gone, _, left in
+                        deed.trashed = gone
+                        self?.finish(t, t.answer + " \(gone.count == ids.count ? "The \(gone.count) old ones are" : "\(gone.count) of the old ones \(gone.count == 1 ? "is" : "are")") in the Trash.\(left)", deed, changed: names)
+                    }
                 }]
                 finish(t, "\(count(ids.count)) are one now, with everything they said" + (w.left > 0 ? ", less \(count(w.left, "paragraph")) that stood twice." : "."), deed)
             }
+        } }
+    }
+
+    /// The texts of notes as they are now.
+    private func texts(_ ids: [UInt32], then: @escaping ([UInt32: String]) -> Void) {
+        var rest = ids[...], out: [UInt32: String] = [:]
+        func next() {
+            guard let id = rest.popFirst() else { then(out); return }
+            if id == now { out[id] = editor.string; next(); return }
+            store.read(id) { if let t = $0 { out[id] = t.text }; next() }
+        }
+        next()
+    }
+
+    /// Moves notes to the Trash that another one, its `stay`, says all of. One that was written on since it was
+    /// read stays, and so does one whose `stay` is gone or changed.
+    private func throwAway(_ ids: [UInt32], _ was: [UInt32: String], for stay: [UInt32: UInt32], then: @escaping ([Store.Gone], [String], String) -> Void) {
+        let all = Set(ids).union(stay.values.filter { was[$0] != nil })
+        check(all.compactMap { id in was[id].map { (id, $0) } }) { [weak self] same in
+            guard let self else { return }
+            let go = ids.filter { id in same.contains(id) && stay[id].map { self.store.notes[$0] != nil && (was[$0] == nil || same.contains($0)) } ?? false }
+            let left = ids.filter { !go.contains($0) }.map(name), names = go.map(name)
+            discard(go) { then($0, names, left.isEmpty ? "" : " \(left.joined(separator: " and ")) changed since, so \(left.count == 1 ? "it stays" : "they stay").") }
         }
     }
 
@@ -305,6 +336,7 @@ extension App {
             do {
                 let c = try Claude(prompt, in: work) { [weak self] said in
                     guard let self else { return }
+                    if case .end = said { running[work] = nil }
                     switch said {
                     case .step(let s): t.step = s; t.full = min(0.85, t.full + 0.06); chat.show(t)
                     case .text(let w): t.answer = w; chat.show(t)
@@ -316,10 +348,11 @@ extension App {
                         bring(back: copies, from: work, commands, t)
                     }
                 }
+                running[work] = c
                 t.stop = { [weak self] in t.stage = .stopped; t.stop = nil; t.answer = "Stopped. Nothing was changed."; c.stop(); self?.chat.show(t) }
                 t.step = "thinking"
                 chat.show(t)
-            } catch { t.stage = .failed; t.answer = "Claude could not be started: \(error.localizedDescription)"; chat.show(t) }
+            } catch { try? FileManager.default.removeItem(at: work); t.stage = .failed; t.answer = "Claude could not be started: \(error.localizedDescription)"; chat.show(t) }
         }
     }
 

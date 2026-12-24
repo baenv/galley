@@ -29,7 +29,24 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var seen: Data?
     private var named: String?
     private var dirty = false
-    private var saving = 0
+    /// Whether the open note is still on its way from iCloud.
+    private var coming = false
+    /// How many saves of each note are on their way to its file.
+    private var saving: [UInt32: Int] = [:]
+    /// Whether the page holds the open note's text, and not yet that of the one before.
+    private var loaded = false
+    /// Texts of notes that were left before they could be written. They are tried again, and shown when the note is opened.
+    private var kept: [UInt32: (text: String, seen: Data?, name: String?)] = [:]
+    /// Requests that are with Claude, by the folder of copies each works in.
+    var running: [URL: Claude] = [:]
+    /// Tells that a note could not be saved as the app quits, and answers whether to stay.
+    var stays: (String) -> Bool = { why in
+        let q = NSAlert()
+        q.messageText = "This note could not be saved"
+        q.informativeText = why
+        q.addButton(withTitle: "Go Back"); q.addButton(withTitle: "Quit Without Saving")
+        return q.runModal() == .alertFirstButtonReturn
+    }
     private(set) var facts = Desk.Facts()
     private var pictures: [String: CGImage] = [:], missing: Set<String> = []
 
@@ -198,13 +215,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             guard let self else { return }
             shelf.change(put: texts.map { ($0.id, $0.file, $0.text.text) }, drop: gone) { self.learn($0) }
             for t in texts where t.id == now {
-                if editor.string == t.text.text { seen = t.text.print; named = t.file; continue }
+                // It is being read, or it has come from iCloud just now and can be.
+                guard loaded else { if coming { bring(t.id) }; continue }
+                if editor.string == t.text.text { seen = t.text.seen; named = t.file; continue }
                 // With words of our own still on their way to the file, the store keeps both.
-                if dirty || saving > 0 { dirty = true; save() } else { seen = t.text.print; editor.adopt(t.text.text); set() }
+                if dirty || saving[t.id, default: 0] > 0 { dirty = true; save() } else { seen = t.text.seen; editor.adopt(t.text.text); set() }
             }
             if let id = now, gone.contains(id) {
                 if dirty { now = store.add(); seen = nil; save(name: title()) }
-                else { now = nil; editor.open(""); strip.say("That note was removed from its folder."); listed() }
+                else { shut(); strip.say("That note was removed from its folder."); listed() }
             }
         }
     }
@@ -283,25 +302,30 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard id != now else { return }
         leave()
         now = id
-        listed()
-        guard store.notes[id]?.pending != true else {
-            editor.open("")
-            editor.isEditable = false
-            state = "still coming from iCloud"
-            set()
-            return
-        }
         // What is typed before the text is here would go into the note that was open.
         editor.isEditable = false
+        listed()
+        coming = store.notes[id]?.pending == true
+        if coming { editor.open(""); state = "still coming from iCloud"; set() } else { bring(id) }
+    }
+
+    /// Puts the open note's text on the page.
+    private func bring(_ id: UInt32) {
+        coming = false
         store.read(id) { [weak self] t in
-            guard let self, now == id else { return }
-            editor.isEditable = true
-            seen = t?.print
+            guard let self, now == id, !loaded else { return }
+            let mine = kept.removeValue(forKey: id)
             named = nil
-            editor.open(t?.text ?? "")
+            editor.open(mine?.text ?? t?.text ?? "")
+            // A file that is there and cannot be read is not written to.
+            guard mine != nil || t != nil || store.url(id) == nil else { state = "this file cannot be read"; set(); return }
+            loaded = true
+            editor.isEditable = true
+            seen = mine.map(\.seen) ?? t?.seen
             set()
             named = facts.title
             state = ""
+            if mine != nil { dirty = true; save() }
             relate()
             UserDefaults.standard.set(store.notes[id]?.name, forKey: "open")
         }
@@ -312,17 +336,43 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         saver?.invalidate(); pauser?.invalidate(); asking?.cancel()
         ideas = []; asked = []
         strip.offer(nil, 0, 0, nil)
+        strip.over(.page)
+        // A picture that was not there may be by now.
+        missing = []
         guard let id = now else { return }
+        defer { now = nil; loaded = false; dirty = false; near = Shelf.Kin() }
+        guard loaded else { return }
         let name = fileName()
         if dirty { save(name: name) } else if let name { store.rename(id, name) }
         if editor.string.allSatisfy(\.isWhitespace), seen == nil { store.forget(id) }
-        now = nil
-        near = Shelf.Kin()
+    }
+
+    /// Takes the open note off the page.
+    func shut() { now = nil; loaded = false; dirty = false; editor.open("") }
+
+    /// Whether a note may go: what was typed into it is in its file. Says so when it is not.
+    func ready(_ id: UInt32) -> Bool {
+        guard id == now || kept[id] != nil, let why = flush() else { return true }
+        strip.say("\(name(id)) could not be saved, so it stays where it is: \(why)")
+        return false
+    }
+
+    /// Writes what is on no disk yet, and waits for it. Answers why that failed, if it did.
+    private func flush(name: String? = nil) -> String? {
+        saver?.invalidate()
+        for (id, k) in kept { if case .failed(let why) = store.saveNow(id, k.text, seen: k.seen, name: k.name) { return why }; kept[id] = nil }
+        guard let id = now, loaded, dirty || saving[id, default: 0] > 0 || name != nil, !editor.string.allSatisfy(\.isWhitespace) || seen != nil else { return nil }
+        switch store.saveNow(id, editor.string, seen: seen, name: name) {
+        case .done(let p): seen = p; dirty = false
+        case .empty: break
+        case .failed(let why): dirty = true; state = "not saved"; return why
+        }
+        return nil
     }
 
     /// What the file should be called now, or nil when its name was given by hand.
     private func fileName() -> String? {
-        guard let id = now, let n = store.notes[id], !n.pending else { return nil }
+        guard let id = now, loaded, let n = store.notes[id], !n.pending else { return nil }
         guard Store.isUntitled(n.name) || named.map({ !$0.isEmpty && Store.clean($0) == n.name }) ?? false else { return nil }
         let t = title()
         return t.isEmpty || Store.clean(t) == n.name ? nil : t
@@ -336,7 +386,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     }
 
     private func edited() {
-        guard now != nil else { return }
+        guard now != nil, loaded else { return }
         dirty = true
         set()
         state = ""
@@ -347,23 +397,35 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     }
 
     func save(name: String? = nil) {
-        guard let id = now, dirty else { return }
+        guard let id = now, loaded, dirty else { return }
         saver?.invalidate()
         dirty = false
-        saving += 1
         let text = editor.string
-        store.save(id, text, seen: seen, name: name) { [weak self] r in
+        put(id, text, seen, name)
+        shelf.change(put: [(id, store.notes[id]?.name ?? "Untitled", text)]) { [weak self] in self?.learn($0) }
+    }
+
+    private func put(_ id: UInt32, _ text: String, _ from: Data?, _ name: String?) {
+        saving[id, default: 0] += 1
+        store.save(id, text, seen: from, name: name) { [weak self] r in
             guard let self else { return }
-            saving -= 1
+            saving[id, default: 1] -= 1
             switch r {
-            case .done(let p): if now == id { seen = p; if !dirty { state = "saved" } }
+            case .done(let p):
+                if now == id, loaded { seen = p; if !dirty { state = "saved" } }
+                if kept.isEmpty, !loaded || state != "not saved" { strip.over(.saving) }
             case .empty: break
             case .failed(let why):
-                strip.say("\(titles[id]?.title ?? "This note") could not be saved: \(why)")
-                if now == id { dirty = true; state = "not saved" }
+                if now == id, loaded { dirty = true; state = "not saved" } else { kept[id] = (text, from, name) }
+                strip.say("\(titles[id]?.title ?? "This note") could not be saved: \(why)", ("try again", { [weak self] in self?.again() }), about: .saving)
             }
         }
-        shelf.change(put: [(id, store.notes[id]?.name ?? "Untitled", text)]) { [weak self] in self?.learn($0) }
+    }
+
+    /// Tries once more to write what could not be written.
+    private func again() {
+        for (id, k) in kept { kept[id] = nil; put(id, k.text, k.seen, k.name) }
+        save()
     }
 
     /// Sets the note and shows its pages, with the marks around the caret.
@@ -421,7 +483,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         leave()
         started = true
         // It is the open note before the list hears of it, or the list would open it over what is typed.
-        store.add { now = $0 }
+        store.add { now = $0; loaded = true }
         seen = nil
         named = ""
         editor.isEditable = true
@@ -437,6 +499,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     // MARK: Formatting
 
     private func paused() {
+        // Letters an input method is still putting together are left alone until they are done.
+        if editor.hasMarkedText() { pauser = .scheduledTimer(withTimeInterval: 1.4, repeats: false) { [weak self] _ in self?.paused() }; return }
         if types { shape(all: false) }
         if suggests { suggest(all: false) }
     }
@@ -454,7 +518,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard all else { return }
         let words = done.refused ? "Some lines were left as they are: marks would have changed a word." : done.edits.isEmpty ? "Nothing to add: this note has its marks." : "Formatted. Every word is as you typed it."
         let undo: () -> Void = { [weak self] in self?.editor.undoManager?.undo() }
-        if !done.edits.isEmpty { strip.say(words, ("undo", undo)) } else { strip.say(words) }
+        if !done.edits.isEmpty { strip.say(words, ("undo", undo), about: .page) } else { strip.say(words, about: .page) }
     }
 
     private func suggest(all: Bool) {
@@ -529,6 +593,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             strip.say("iCloud Drive is off on this Mac. Turn it on in System Settings, under your name, iCloud. Then your notes can move there.", ("open settings", { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings")!) }))
             return
         }
+        if let why = flush(name: fileName()) { strip.say("Your notes stay here for now, because one could not be saved: \(why)"); return }
         leave()
         editor.open("")
         store.close()
@@ -545,7 +610,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         store.look()
     }
 
-    func applicationDidBecomeActive(_ n: Notification) { if window != nil { showPlace(); store.look() } }
+    func applicationDidBecomeActive(_ n: Notification) { if window != nil { showPlace(); store.look(); again(); if !missing.isEmpty { missing = []; set() } } }
     func applicationDidResignActive(_ n: Notification) { save() }
 
     // MARK: Commands
@@ -571,11 +636,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     @objc func trash(_ s: Any?) {
         guard let id = target(s) else { return }
         let title = store.notes[id] == nil ? "The note" : name(id)
-        if id == now {
-            save()
-            now = nil
-            editor.open("")
-        }
+        guard ready(id) else { return }
+        if id == now { shut() }
         store.trash(id) { [weak self] t in
             guard let self, let t else { return }
             strip.say("\(title) is in the Trash.", ("put it back", { [weak self] in self?.store.putBack(t) {} }))
@@ -667,19 +729,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     func applicationShouldTerminateAfterLastWindowClosed(_ a: NSApplication) -> Bool { true }
 
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
-        saver?.invalidate()
-        guard let id = now else { store.settle(); return .terminateNow }
         let name = fileName()
-        if dirty || name != nil, !editor.string.allSatisfy(\.isWhitespace) || seen != nil {
-            if case .failed(let why) = store.saveNow(id, editor.string, seen: seen, name: name) {
-                let q = NSAlert()
-                q.messageText = "This note could not be saved"
-                q.informativeText = why
-                q.addButton(withTitle: "Go Back"); q.addButton(withTitle: "Quit Without Saving")
-                if q.runModal() == .alertFirstButtonReturn { return .terminateCancel }
-            }
+        if let why = flush(name: name), stays(why) {
+            // Closing the window is one way to quit, and there has to be one to go back to.
+            if shown { window.makeKeyAndOrderFront(nil) }
+            return .terminateCancel
         }
         store.settle()
+        for (folder, c) in running { c.stop(); try? FileManager.default.removeItem(at: folder) }
+        guard let id = now else { return .terminateNow }
         if let n = store.notes[id]?.name { UserDefaults.standard.set(name.map(Store.clean) ?? n, forKey: "open") }
         return .terminateNow
     }
@@ -692,7 +750,10 @@ final class Split: NSSplitView { override var dividerColor: NSColor { Ink.line }
 final class Strip: NSView {
     var onSize: (() -> Void)?
     var onUse: (() -> Void)?, onLeave: (() -> Void)?
-    private var note: (words: String, act: (String, () -> Void)?)?
+    private var note: (words: String, act: (String, () -> Void)?)?, about: About?
+    /// What a message is about, for one that means nothing once that is over.
+    enum About { case page, saving }
+    var says: String? { note?.words }
     private var idea: (words: String, at: Int, of: Int, sheet: Sheet)?
     private var timer: Timer?
     private var act: Press?
@@ -710,8 +771,9 @@ final class Strip: NSView {
     private var room: CGFloat { max(120, (superview?.bounds.width ?? 400) - 72 - 40 - (act?.intrinsicContentSize.width ?? 0)) }
     private func words(_ s: String) -> NSAttributedString { s.ink(Ink.body, Face.plain(12)) }
 
-    func say(_ s: String, _ a: (String, () -> Void)? = nil) {
+    func say(_ s: String, _ a: (String, () -> Void)? = nil, about: About? = nil) {
         note = (s, a)
+        self.about = about
         act?.removeFromSuperview()
         act = a.map { a in Press(a.0, nil, .boxed) { [weak self] in self?.quiet(); a.1() } }
         timer?.invalidate()
@@ -721,6 +783,8 @@ final class Strip: NSView {
     }
 
     private func quiet() { timer?.invalidate(); note = nil; changed() }
+    /// Takes a message away that is about this.
+    func over(_ a: About) { if note != nil, about == a { quiet() } }
 
     func offer(_ w: String?, _ at: Int, _ of: Int, _ s: Sheet?) {
         if let w, let s {

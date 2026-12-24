@@ -87,21 +87,38 @@ priv fn Masked.hide(mut m: Masked, kind: Find, from: u64, to: u64, a: u64, b: u6
     for i in 1..cells.len() { cells[i] = FILL }
 }
 
-/// "title: On Light" between two "---" lines at the top. Answers where the note goes on.
-priv fn Masked.front(mut m: Masked, s: [u8]) -> u64 {
+/// Whether a line of front matter could be this: "key: value" with the key in one small word, or what goes on
+/// from one. Anything else is somebody's text between two rules, and stays on the page.
+priv fn is_key(s: [u8], from: u64, to: u64) -> bool {
+    if from >= to || s[from] < 'a' || s[from] > 'z' { return false }
+    let k = from
+    while k < to && (s[k] >= 'a' && s[k] <= 'z' || s[k] >= 'A' && s[k] <= 'Z' || s[k] >= '0' && s[k] <= '9' || s[k] == '-' || s[k] == '_') { k += 1 }
+    k < to && s[k] == ':' && (k + 1 == to || s[k + 1] == ' ' || s[k + 1] == '\t' || s[k + 1] == '\r')
+}
+
+/// Where the front matter of a note ends, or 0 when it has none.
+fn front_end(s: [u8]) -> u64 {
     if !starts(s, 0, b"---") || !is_blank(s, 3, line_end(s, 3)) { return 0 }
     let at = line_end(s, 0) + 1
-    let (title, author, date) = (Slice {}, Slice {}, Slice {})
+    let keys = false
     while at < s.len() {
         let end = line_end(s, at)
-        if starts(s, at, b"---") && is_blank(s, at + 3, end) {
-            m.title = title
-            m.author = author
-            m.date = date
-            m.wipe(0, end)
-            m.front = end
-            return end
-        }
+        if starts(s, at, b"---") && is_blank(s, at + 3, end) { return if keys { end } else { 0 } }
+        if is_key(s, at, end) { keys = true }
+        else if !is_blank(s, at, end) && !(keys && (s[at] == ' ' || s[at] == '\t' || starts(s, at, b"- "))) { return 0 }
+        at = end + 1
+    }
+    0
+}
+
+/// "title: On Light" between two "---" lines at the top. Answers where the note goes on.
+priv fn Masked.front(mut m: Masked, s: [u8]) -> u64 {
+    let last = front_end(s)
+    if last == 0 { return 0 }
+    let at = line_end(s, 0) + 1
+    let (title, author, date) = (Slice {}, Slice {}, Slice {})
+    while at < last {
+        let end = line_end(s, at)
         let colon = at
         while colon < end && s[colon] != ':' { colon += 1 }
         if colon < end {
@@ -113,7 +130,12 @@ priv fn Masked.front(mut m: Masked, s: [u8]) -> u64 {
         }
         at = end + 1
     }
-    0
+    m.title = title
+    m.author = author
+    m.date = date
+    m.wipe(0, last)
+    m.front = last
+    last
 }
 
 pub fn mask(s: [u8]) -> Masked {

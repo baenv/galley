@@ -52,8 +52,31 @@ s.save(race, "a, typed on 1", seen: was) { _ in }; s.save(race, "a, typed on 12"
 _ = save(race, "a, typed on 123", was)
 check(names().count == before && text("Race.md") == "a, typed on 123", "quick saves make no copies")
 
+// A file that is not UTF-8 throughout, as one that came over only in part: it is kept as it was.
+let torn = Data("Xin ch\u{e0}o c\u{e1}c b\u{1ea1}n".utf8) + [0xE1, 0xBA], torns = { names().filter { $0.hasPrefix("Torn (") } }
+told = []
+try torn.write(to: dir.appendingPathComponent("Torn.md"))
+wait { told.contains { $0.file == "Torn" } }
+let tear = told.first { $0.file == "Torn" }!
+_ = save(tear.id, tear.text.text + " and more", tear.text.seen)
+check(torns().count == 1 && (try? Data(contentsOf: dir.appendingPathComponent(torns()[0]))) == torn, "keeps a file it cannot read exactly: \(names())")
+_ = save(tear.id, tear.text.text + " and more and more", tear.text.seen)
+check(torns().count == 1, "once")
+
+// A change from outside that is met by a read before the folder is looked at is told all the same.
+wait(1) { false }
+told = []
+put("Race.md", "from outside, again")
+var met: Store.Text?
+s.read(race) { met = $0 }
+wait { met != nil }
+check(met?.text == "from outside, again" && told.contains { $0.id == race && $0.text.text == "from outside, again" }, "tells what a read met first")
+wait(1) { false }
+check(told.filter { $0.id == race }.count == 1, "and only once")
+
 let new = s.add()
-if case .empty = save(new, "  \n", nil) { check(names().count == before, "a note without a word gets no file") } else { check(false, "empty note") }
+let sofar = names().count
+if case .empty = save(new, "  \n", nil) { check(names().count == sofar, "a note without a word gets no file") } else { check(false, "empty note") }
 _ = save(new, "# Heat: a/b", nil)
 check(names().contains("Untitled.md"), "a new note gets a file")
 _ = save(new, "# Heat: a/b.", nil, "Heat: a/b")
@@ -87,7 +110,7 @@ check(gone == [id] && s.notes[id] == nil, "hears that a file went")
 chmod(dir.appendingPathComponent("Uno.md").path, 0o444); chmod(dir.path, 0o555)
 let uno = s.notes.values.first { $0.name == "Uno" }!.id
 var r: Store.Text?; s.read(uno) { r = $0 }; wait { r != nil }
-if case .failed(let why) = save(uno, "cannot", r!.print) { check(text("Uno.md") == "my own words", "says when it cannot save: \(why)") } else { check(false, "says when it cannot save") }
+if case .failed(let why) = save(uno, "cannot", r!.seen) { check(text("Uno.md") == "my own words", "says when it cannot save: \(why)") } else { check(false, "says when it cannot save") }
 chmod(dir.path, 0o755)
 
 let far = dir.appendingPathComponent("far", isDirectory: true)

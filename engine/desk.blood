@@ -63,6 +63,8 @@ pub fn Desk.ready(mut d: Desk) -> bool {
 /// The size of a picture in points, under the name the note calls it by.
 pub fn Desk.image(mut d: Desk, name: str, w: f32, h: f32) {
     for f in mut d.fonts { f.sizes.insert(name.clone(), (w, h)) }
+    // Lines that were set while the picture was unknown show its name, and are set anew.
+    d.book.forget()
 }
 
 /// The titles of all notes, one to a line: "id, tab, 1 when it may be looked for in plain text, tab, title".

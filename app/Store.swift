@@ -6,8 +6,9 @@ import Foundation
 /// ourselves: anything else is first kept as a note of its own.
 final class Store {
     struct Note { let id: UInt32; var name: String, changed: Date, pending: Bool }
-    /// A note's text, with the print of the file it came from.
-    struct Text { let text: String, print: Data? }
+    /// A note's text, with the print of the file it came from. A file that is not UTF-8 throughout is read as
+    /// well as it goes, and `seen` is nil then: the first save keeps that file as it was.
+    struct Text { let text: String, print: Data; var exact = true; var seen: Data? { exact ? print : nil } }
     enum Saved { case done(Data), empty, failed(String) }
 
     /// A note in the Trash: where it was, and where it lies.
@@ -53,7 +54,15 @@ final class Store {
         work.async {
             guard let u = self.files[id]?.url else { DispatchQueue.main.async { then(nil) }; return }
             let t = self.load(u)
-            if let t { self.files[id]?.print = t.print; self.files[id]?.wrote = nil }
+            if let t {
+                // A change from outside that was met here first is told as the scan would tell it.
+                if let f = self.files[id], t.print != f.print {
+                    let file = Store.stem(u)
+                    DispatchQueue.main.async { self.onTexts?([(id, file, t)], []) }
+                    self.files[id]?.wrote = nil
+                }
+                self.files[id]?.print = t.print
+            }
             DispatchQueue.main.async { then(t) }
         }
     }
@@ -217,7 +226,7 @@ final class Store {
             guard let d = try? Data(contentsOf: u) else { return }
             if let s = String(data: d, encoding: .utf8) { out = Text(text: s, print: Store.print(d)); return }
             var s: NSString?
-            if NSString.stringEncoding(for: d, encodingOptions: nil, convertedString: &s, usedLossyConversion: nil) != 0, let s { out = Text(text: s as String, print: Store.print(d)) }
+            if NSString.stringEncoding(for: d, encodingOptions: nil, convertedString: &s, usedLossyConversion: nil) != 0, let s { out = Text(text: s as String, print: Store.print(d), exact: false) }
         }
         return out
     }
@@ -231,7 +240,7 @@ final class Store {
         }
         let u = f.url!
         var failed: String?
-        coordinate(writing: u) { u in
+        let barred = coordinate(writing: u) { u in
             do {
                 if FileManager.default.fileExists(atPath: u.path) {
                     let there = try Data(contentsOf: u), was = Store.print(there)
@@ -249,7 +258,7 @@ final class Store {
                 } else { try new.write(to: u, options: .atomic) }
             } catch { failed = error.localizedDescription }
         }
-        if let failed { return .failed(failed) }
+        if let failed = failed ?? barred { return .failed(failed) }
         f.wrote = print
         f.print = print
         mark(&f)
@@ -318,10 +327,11 @@ final class Store {
         NSFileCoordinator().coordinate(readingItemAt: u, options: .withoutChanges, error: &problem, byAccessor: use)
     }
 
-    private func coordinate(writing u: URL, _ use: (URL) -> Void) {
+    /// Answers why the file could not be had, when it could not.
+    private func coordinate(writing u: URL, _ use: (URL) -> Void) -> String? {
         var problem: NSError?
         NSFileCoordinator().coordinate(writingItemAt: u, options: .forReplacing, error: &problem, byAccessor: use)
-        if let problem { say("\(Store.stem(u)) could not be saved: \(problem.localizedDescription)") }
+        return problem?.localizedDescription
     }
 
     private func say(_ words: String) { DispatchQueue.main.async { self.onSay?(words) } }

@@ -102,6 +102,79 @@ type(" here")
 wait(1.8)
 check(page.string == rough + "and one more line here", "and they stay off", page.string.debugDescription)
 
+// Vietnamese, as the input methods send it
+
+func marked(_ s: String) { page.setMarkedText(s, selectedRange: NSRange(location: (s as NSString).length, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0)) }
+func done(_ s: String) { page.insertText(s, replacementRange: NSRange(location: NSNotFound, length: 0)) }
+fresh()
+for (steps, word) in [(["t", "ti", "tie", "ti\u{ea}", "ti\u{ea}n", "ti\u{ea}ng", "ti\u{1ebf}ng"], "ti\u{1ebf}ng"), (["v", "vi", "vie", "vi\u{ea}", "vi\u{ea}t", "vi\u{1ec7}t"], "vi\u{1ec7}t")] {
+    for m in steps { marked(m) }
+    check(page.hasMarkedText() && page.string.hasSuffix(word), "letters being put together are on the page", page.string)
+    done(word); type(" ")
+}
+check(page.string == "ti\u{1ebf}ng vi\u{1ec7}t " && !page.hasMarkedText(), "and stand there once when they are done", page.string)
+let end = caret()
+marked("\u{111}")
+check(caret().x > end.x, "the caret goes on after them", (end, caret()))
+let spot = page.firstRect(forCharacterRange: page.markedRange(), actualRange: nil)
+check(spot.height > 4 && app.window.frame.insetBy(dx: -2, dy: -2).contains(spot), "the input method's window stands by the letters", (spot, app.window.frame))
+picture("marked")
+done("\u{111}"); page.undoManager?.undo()
+check(!page.string.contains("\u{111}"), "undo takes them", page.string)
+// Others take a letter back and type another in its place.
+fresh()
+func again(_ s: String) { page.deleteBackward(nil); type(s) }
+type("- d"); again("\u{111}"); type("o"); again("\u{1ecd}"); type("c\nto"); again("\u{f4}"); again("\u{1ed1}"); type("t\n\ne"); again("\u{ea}")
+check(page.string == "- \u{111}\u{1ecd}c\n- t\u{1ed1}t\n\n\u{ea}", "a letter taken back and typed anew, in a list and below it", page.string.debugDescription)
+// A long word that is not done holds the marks back, and loses nothing.
+fresh()
+type("B\u{e0}i gi\u{1ea3}ng 3\nnhi\u{1ec7}t trong thanh\n\nnh\u{1eef}ng \u{111}i\u{1ec1}u c\u{1ea7}n nh\u{1edb}\n- thanh m\u{1ecf}ng\nhai \u{111}\u{1ea7}u l\u{1ea1}nh\n\nv\u{e0} ")
+marked("m\u{1ed9}")
+let typed = page.string
+wait(1.8)
+check(page.string == typed && page.hasMarkedText(), "nothing is formatted under an input method", page.string)
+marked("m\u{1ed9}t"); done("m\u{1ed9}t")
+until(4) { page.string.contains("#") }
+check(page.string.contains("#") && letters(page.string) == letters(typed.dropLast(2) + "m\u{1ed9}t"), "and then with every word", page.string)
+marked("x")
+app.formatNote(nil)
+check(!page.hasMarkedText() && letters(page.string) == letters(typed.dropLast(2) + "m\u{1ed9}tx"), "the button takes them as they stand", page.string)
+check(app.strip.says?.contains("ormatted") ?? false, "it says so")
+
+// Pictures
+
+let board = NSPasteboard(name: .init("galley-apptest-\(getpid())"))
+let dots = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 60, pixelsHigh: 40, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+for x in 0..<60 { for y in 0..<40 { dots.setColor(NSColor(deviceRed: 0.7, green: 0.1, blue: CGFloat(y) / 40, alpha: 1), atX: x, y: y) } }
+fresh()
+check(app.strip.says == nil, "and that is gone with the note, with its undo", app.strip.says ?? "")
+type("One line\n\nAnother line")
+board.clearContents(); board.setData(dots.representation(using: .png, properties: [:]), forType: .png)
+check(page.takePictures(board, NSRange(location: 2, length: 0)), "a picture is taken")
+check(page.string == "One line\n\n![](images/picture.png)\n\nAnother line", "and stands below the line it was dropped on", page.string.debugDescription)
+check(FileManager.default.fileExists(atPath: notes.appendingPathComponent("images/picture.png").path) && app.facts.troubles.isEmpty, "it is kept beside the notes", app.facts.troubles)
+let tiff = root.appendingPathComponent("My photo [1].tiff")
+try dots.tiffRepresentation!.write(to: tiff)
+board.clearContents(); board.writeObjects([tiff as NSURL])
+check(page.takePictures(board, NSRange(location: page.text.length, length: 0)), "a file too")
+check(page.string.hasSuffix("Another line\n\n![](images/My-photo--1-.png)\n\n") && NSImage(contentsOf: notes.appendingPathComponent("images/My-photo--1-.png")) != nil, "as PNG, under a name LaTeX can read", page.string.debugDescription)
+/// How many pictures stand on the first page.
+func shown() -> Int { app.desk.page(0).pictures.count }
+check(shown() == 2, "both are seen", shown())
+picture("pictures")
+let pic = notes.appendingPathComponent("images/late.png")
+type("![](images/late.png)\n\n")
+check(shown() == 2, "one that is not there yet is not")
+try FileManager.default.copyItem(at: notes.appendingPathComponent("images/picture.png"), to: pic)
+app.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+check(shown() == 3, "and is once it has come", shown())
+page.undoManager?.undo()
+page.undoManager?.undo(); page.undoManager?.undo()
+check(!page.string.contains("!["), "undo of pictures", page.string.debugDescription)
+board.clearContents(); board.setString("words", forType: .string)
+check(!page.takePictures(board, NSRange(location: 0, length: 0)), "words are no picture")
+board.releaseGlobally()
+
 // Asking
 
 let t0 = ask("format all notes")
@@ -137,6 +210,14 @@ let t4 = ask("undo")
 check(until { files() == before }, "undo by asking", (t4.answer, files()))
 let t5 = ask("undo")
 check(until { file("Heat ideas") == ideas }, "and once more, for the one before", (t5.answer, file("Heat ideas") ?? ""))
+
+let t9 = ask("find duplicates")
+try write("Heat copy", heat + "\nWritten on.\n")
+pick(t9, 0, [0])
+until { t9.answer.contains("stays") }
+check(files() == before && t9.answer.contains("stays"), "a copy that was written on since is not thrown away", (t9.answer, files()))
+try write("Heat copy", heat)
+wait(0.8)
 
 check(ask("find the notes about insulation").rows.map(\.title).first?.contains("Heat ideas") ?? false, "find")
 ask("open the fourier series"); check(until { page.string.hasPrefix("# The Fourier Series") }, "open", page.string.prefix(40))
@@ -192,6 +273,41 @@ wait(0.1)
 app.followLink(1)
 check(until { app.now == id("The Fourier Series") && page.string.hasPrefix("# The Fourier") }, "the link opens it")
 
+// Other programs, and a disk that does not take a file
+
+func others(_ n: String) -> [String] { files().filter { $0.hasPrefix(n + " (other") } }
+open("Heat ideas")
+try write("Heat ideas", "Somebody else was here.\n")
+check(until { page.string == "Somebody else was here.\n" }, "a change from outside comes to the page", page.string)
+type("Mine. ")
+try write("Heat ideas", "Somebody else again.\n")
+check(until { others("Heat ideas").count == 1 } && until { file("Heat ideas") == "Mine. Somebody else was here.\n" } && file(others("Heat ideas")[0]) == "Somebody else again.\n", "when both wrote, both are kept", (files(), file("Heat ideas") ?? ""))
+
+wait(0.8)
+let meeting = file("Meeting")
+page.setSelectedRange(NSRange(location: page.text.length, length: 0)); type("More")
+app.open(id("Meeting"))
+app.store.onTexts?([(id("Meeting"), "Meeting", Store.Text(text: "news", print: Data()))], [])
+wait(0.8)
+check(file("Meeting") == meeting && file("Heat ideas")!.hasSuffix("More") && page.string == meeting, "news of a note that is just being opened puts nothing of the last one into it", (file("Meeting") ?? "", page.string))
+
+let disk = FileManager.default
+try disk.setAttributes([.posixPermissions: 0o555], ofItemAtPath: notes.path)
+page.setSelectedRange(NSRange(location: page.text.length, length: 0)); type("Last words.")
+app.open(id("Bread")); wait(0.5)
+app.stays = { _ in true }
+check(app.applicationShouldTerminate(NSApp) == .terminateCancel, "it does not quit over words that are on no disk")
+let trashed = app.name(id("Meeting"))
+let i = NSMenuItem(); i.tag = Int(id("Meeting")); app.trash(i); wait(0.3)
+check(files().contains("Meeting"), "nor throw their note away", trashed)
+app.open(id("Meeting")); wait(0.5)
+check(page.string == meeting! + "Last words.", "they are there when the note is opened again", page.string)
+try disk.setAttributes([.posixPermissions: 0o755], ofItemAtPath: notes.path)
+app.open(id("Heat ideas")); wait(0.5)
+app.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification))
+check(until { file("Meeting") == meeting! + "Last words." }, "and in the file once the disk takes it", file("Meeting") ?? "")
+check(until { app.strip.says == nil }, "and nothing says otherwise", app.strip.says ?? "")
+
 // A lecture, written down in a hurry
 
 let rush = try String(contentsOf: here.appendingPathComponent("samples/lecture.md"), encoding: .utf8)
@@ -223,6 +339,24 @@ app.paper.contentView.scroll(to: .zero)
 wait(0.2); picture("narrow")
 check(app.side.frame.width >= 210, "a narrow window leaves the list its room", app.side.frame.width)
 
+// A thousand notes
+
+let topics = ["heat", "bread", "rivers", "music", "stars", "gardens", "trains"]
+for n in 0..<1000 { try write("Paper \(n)", "# Paper \(n)\n\nThis one is about \(topics[n % 7]) and what \(topics[(n / 7) % 7]) has to do with number \(n).\n\n" + String(repeating: "It goes on for a while with words that any note could have. ", count: 20) + "\n") }
+let t10 = Date()
+check(until(20) { app.titles.count > 1000 }, "a thousand notes are read", app.titles.count)
+let took = Date().timeIntervalSince(t10)
+var slow = 0.0, all = 0.0
+fresh()
+for c in "A new line about heat, typed while there are a thousand others." { let s = Date(); page.insertText(String(c), replacementRange: page.selectedRange()); let d = Date().timeIntervalSince(s) * 1000; slow = max(slow, d); all += d; wait(0.004) }
+let t11 = Date()
+let h = ask("find the notes about number 777")
+let found = Date().timeIntervalSince(t11) * 1000
+check(h.rows.first?.title == "Paper 777", "the right one of a thousand is found", h.rows.map(\.title))
+check(slow < 16, "a key takes no longer than a frame", slow)
+let t12 = Date(); ask("find duplicates", 30)
+print(String(format: "a thousand notes: read in %.1f s, a key %.1f ms on average and %.1f at most, found in %.0f ms, compared in %.0f ms", took, all / 63, slow, found, Date().timeIntervalSince(t12) * 1000))
+
 if CommandLine.arguments.contains("--ideas"), Writer.off == nil {
     app.window.setContentSize(NSSize(width: 1160, height: 860))
     fresh()
@@ -238,6 +372,17 @@ if CommandLine.arguments.contains("--ideas"), Writer.off == nil {
     page.undoManager?.undo()
     check(page.string.contains("one half m v squared"), "undo of the formula", page.string)
 }
+
+// Quitting
+
+app.mayClaude = true
+app.ask("slow")
+until { !app.running.isEmpty }
+let copies = app.running.keys.first
+app.mayClaude = false
+type("The end")
+check(app.applicationShouldTerminate(NSApp) == .terminateNow && copies.map { !disk.fileExists(atPath: $0.path) } ?? false, "quitting takes the copies for Claude away")
+check(files().contains { file($0)?.contains("The end") ?? false }, "and leaves what was typed last in its file")
 
 print("\(good) fine, \(bad) not")
 exit(bad == 0 ? 0 : 1)

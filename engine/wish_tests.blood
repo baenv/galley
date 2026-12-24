@@ -63,14 +63,36 @@ test "a note that only names a thing is not about it" {
 test "notes that say the same are found" {
     let s = Shelf.new()
     s.put(1, "a", b"# Heat\n\nHeat flows from hot to cold and never the other way by itself.")
-    s.put(2, "b", b"# Heat\n\nHeat flows from **hot** to cold, and never the other way by itself.")
-    s.put(3, "c", b"# Thermodynamics\n\nThe first law keeps energy. Heat flows from hot to cold and never the other way by itself. The third law is about zero.\n\nMore of it stands in the big book on the shelf.")
+    s.put(2, "b", b"# Heat\n\nHeat flows from hot to cold\nand never the other way by itself.\n")
+    s.put(3, "c", b"# Heat\n\nEnergy is kept.\n\nHeat flows from hot to cold and never the other way by itself.\n\nMore of it stands in the big book on the shelf.")
     s.put(4, "d", b"# Bread\n\nFlour, water, salt and yeast. Knead it, let it rest, then bake it in a hot oven.")
     let t = s.twins()
     assert t.len() == 3
     assert t[0].kind == "same" && t[0].share == 100
-    assert t[1].more == 3 && t[1].share >= 80
+    assert t[1].more == 3 && t[1].kind == "inside" && t[2].kind == "inside"
     assert !t.any { x => x.less == 4 || x.more == 4 }
+}
+
+test "what differs in a sign is not the same" {
+    let s = Shelf.new()
+    s.put(1, "a", b"# Sum\n\n$$x = a + b + c + d + e + f$$\n")
+    s.put(2, "b", b"# Sum\n\n$$x = a - b - c - d - e - f$$\n")
+    assert [x.kind.clone() for x in s.twins()] == ["close"]
+    let note = "# Note\n\n$$$$x = a + b + c + d + e + f$$$$\n\n$$$$x = a - b - c - d - e - f$$$$\n\nIt was -40 degrees at the north pole today.\n\nIt was 40 degrees at the North Pole today?\n\n```\nif a != b and c != d: f(g, h)\n```\n\n```\nif a == b and c == d: f(g, h)\n```\n"
+    s.put(3, "c", std.bytes.of_str(note))
+    let w = s.merge("", [3])
+    assert w.left == 0
+    assert w.text == note
+}
+
+test "text between two rules at the top is text" {
+    let s = Shelf.new()
+    s.put(1, "a", b"---\nBuy milk and call the bank before noon.\n---\nrest\n")
+    s.put(2, "b", b"---\nauthor: A\n---\n\nOne paragraph that is here two times.\n\nOne paragraph that is here two times.\n")
+    assert s.merge("All", [1]).text.contains("Buy milk and call the bank before noon.")
+    let w = s.merge("", [2])
+    assert w.left == 1
+    assert w.text == "---\nauthor: A\n---\n\nOne paragraph that is here two times.\n"
 }
 
 test "notes come together with every word and no paragraph twice" {
@@ -78,7 +100,7 @@ test "notes come together with every word and no paragraph twice" {
     s.put(1, "a", b"---\nauthor: A\n---\n# Heat\n\nHeat flows from hot to cold, always.[^1]\n\n## Law\n\n$$\nq = -k u_x\n$$\n\n[^1]: Clausius said so first.\n")
     s.put(2, "b", b"# Entropy\nHeat flows from *hot* to cold, always.[^1]\n\n- one\n\n```\n# not a heading\n\nx[^1]\n```\n\n[^1]: Boltzmann counted states.\n")
     let w = s.merge("Physics", [1, 2])
-    assert w.text == "# Physics\n\n## Heat\n\nHeat flows from hot to cold, always.[^1]\n\n### Law\n\n$$$$\nq = -k u_x\n$$$$\n\n[^1]: Clausius said so first.\n\n## Entropy\n\nHeat flows from *hot* to cold, always.[^1-2]\n\n- one\n\n```\n# not a heading\n\nx[^1]\n```\n\n[^1-2]: Boltzmann counted states.\n"
+    assert w.text == "# Physics\n\n## Heat\n\nauthor: A\n\nHeat flows from hot to cold, always.[^1]\n\n### Law\n\n$$$$\nq = -k u_x\n$$$$\n\n[^1]: Clausius said so first.\n\n## Entropy\n\nHeat flows from *hot* to cold, always.[^1-2]\n\n- one\n\n```\n# not a heading\n\nx[^1]\n```\n\n[^1-2]: Boltzmann counted states.\n"
     assert w.left == 0
     s.put(3, "c", b"# Again\n\nThis paragraph is here two times.\n\nSomething else.\n\nThis paragraph is here two times.\n")
     let r = s.merge("", [3])

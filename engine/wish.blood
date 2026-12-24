@@ -175,10 +175,29 @@ pub fn Shelf.twins(s: Shelf) -> Vec<Twin> {
         let (big, small) = (runs[more].len(), runs[less].len())
         let share = n.to_u64() * 100 / small
         if share < 50 { continue }
-        let kind = if n.to_u64() == small && small == big { "same" } else if share >= 95 { "inside" } else { "close" }
+        // The runs only find the pair. Whether nothing would be lost is asked of the texts themselves.
+        let kind = s.docs[more].holds(s.docs[less])
         out.push(Twin { more: s.docs[more].id, less: s.docs[less].id, kind, share })
     }
     out.sort_by { a, b => if a.share != b.share { b.share.cmp(a.share) } else { (a.more.to_u64() << 32 | a.less.to_u64()).cmp(b.more.to_u64() << 32 | b.less.to_u64()) } }
+    out
+}
+
+/// Whether another note says anything this one does not: "same", "inside" when this one says more, or "close".
+priv fn Doc.holds(d: Doc, o: Doc) -> str {
+    let (mine, its) = (sayings(d), sayings(o))
+    if mine == its { return "same" }
+    let known: Map<str, bool> = Map.new()
+    for x in mine { known.insert(x.clone(), true) }
+    let all = its.all { x => known.get_cloned(x) is .Some(_) }
+    if all { "inside" } else { "close" }
+}
+
+/// Every part of a note, as what it says, with what stands above it about who and when.
+priv fn sayings(d: Doc) -> Vec<str> {
+    let t = std.bytes.of_str(d.source)
+    let out = [said(t[p.from..p.to], p.fixed) for p in parts(t)]
+    if front_end(t) > 0 { out.push(said(t[0..front_end(t)], true)) }
     out
 }
 
@@ -192,16 +211,8 @@ priv struct Part { from: u64, to: u64, head: u64 = 0, fixed: bool = false }
 priv fn parts(t: [u8]) -> Vec<Part> {
     let out: Vec<Part> = []
     let at: u64 = 0
-    // The lines at the very top between two "---" say who and when, and belong to the note as a file.
-    if starts(t, 0, b"---\n") {
-        let k: u64 = 4
-        while k < t.len() {
-            let end = line_end(t, k)
-            if slice_str(t, trim(t, k, end)) == "---" { at = std.num.min(end + 1, t.len()); break }
-            if t[k] == '#' { break }
-            k = end + 1
-        }
-    }
+    // The lines at the very top that say who and when belong to the note as a file.
+    if front_end(t) > 0 { at = std.num.min(front_end(t) + 1, t.len()) }
     let open: Option<Part> = .None
     let fence: Option<[u8]> = .None
     while at < t.len() {
@@ -231,11 +242,26 @@ priv fn parts(t: [u8]) -> Vec<Part> {
     out
 }
 
-/// The words of a part as one string, to tell whether it stood there before. Short parts are never twins.
-priv fn gist(t: [u8]) -> Option<str> {
-    let (out, n) = ("", 0u64)
-    each_word(t) { w, _, _ => out.push(w); out.push(" "); n += 1 }
-    if n >= 6 { .Some(out) } else { .None }
+/// What a part says as one string, to tell whether it stood there before. Only how its lines are broken makes
+/// no difference: a sign, a capital or an accent does. Code and math count to the letter.
+priv fn said(t: [u8], fixed: bool) -> str {
+    if fixed { return "\n${std.text.from_utf8_lossy(t)}" }
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    for i in 0..t.len() {
+        if is_blank(t, i, i + 1) || t[i] == '\n' { gap = true; continue }
+        if gap && out.len() > 0 { out.push_byte(' ') }
+        gap = false
+        out.push_byte(t[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The same for parts long enough to be twins, and nothing for short ones.
+priv fn gist(t: [u8], fixed: bool) -> Option<str> {
+    let n: u64 = 0
+    each_word(t) { _, _, _ => n += 1 }
+    if n >= 6 { .Some(said(t, fixed)) } else { .None }
 }
 
 /// The names of the footnotes a text explains.
@@ -281,6 +307,20 @@ priv fn title_of(s: str) -> str {
     "# ${std.text.trim(s[k..s.len()])}"
 }
 
+/// The lines of the front matter, but for the title the note goes by.
+priv fn rest_of_front(t: [u8], title: str) -> str {
+    let out: Vec<str> = []
+    let (at, last) = (line_end(t, 0) + 1, front_end(t))
+    while at < last {
+        let end = line_end(t, at)
+        let line = slice_str(t, trim(t, at, end))
+        at = end + 1
+        if line == "---" || line.len() == 0 || line.starts_with("title:") && line.contains(title) { continue }
+        out.push(line)
+    }
+    std.text.join(out, "\n")
+}
+
 /// Puts notes one after the other under one title, each as a section. No word is written anew: a paragraph
 /// that stood in one of them already is left out, and footnotes with one name get two. With no title, the
 /// notes keep their own headings, which for one note just takes its repeats out.
@@ -300,6 +340,14 @@ pub fn Shelf.merge(s: Shelf, title: str, ids: [u32]) -> Whole {
         let names: Vec<(str, str)> = []
         for f in feet(t) { if seen.contains(f) { names.push((f.clone(), "$f-$number")) } else { seen.push(f.clone()) } }
         let list = parts(t)
+        if front_end(t) > 0 {
+            if title.len() == 0 { out.push("${std.text.from_utf8_lossy(t[0..front_end(t)])}\n") }
+            else {
+                // Who and when is said below the title, as it stood.
+                let above = rest_of_front(t, d.title)
+                if above.len() > 0 { stand(mut out, mut heads, mut known); out.push("\n$above\n") }
+            }
+        }
         for i in 0..list.len() {
             let p = list[i]
             let body = std.text.from_utf8_lossy(t[p.from..p.to])
@@ -317,7 +365,7 @@ pub fn Shelf.merge(s: Shelf, title: str, ids: [u32]) -> Whole {
             if !p.fixed { for n in names { body = std.text.replace(body, "[^${n.0}]", "[^${n.1}]") } }
             // What goes on from a part keeps it there.
             let held = i + 1 < list.len() && list[i + 1].head == 0 && t[list[i + 1].from] == ' '
-            if gist(std.bytes.of_str(body)) is .Some(g) {
+            if gist(std.bytes.of_str(body), p.fixed) is .Some(g) {
                 if known.get_cloned(g) is .Some(_) && !held { left += 1; for h in mut heads { h.lost = true }; continue }
                 known.insert(g.clone(), true)
             }

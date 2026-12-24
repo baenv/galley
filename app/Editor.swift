@@ -180,6 +180,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
 
     /// Shows another note.
     func open(_ s: String) {
+        settleLetters()
         loading = true
         textStorage!.setAttributedString(NSAttributedString(string: s, attributes: Editor.plain))
         typingAttributes = Editor.plain
@@ -234,6 +235,8 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         changed()
     }
     override func unmarkText() { super.unmarkText(); point() }
+    /// Takes the letters an input method has not finished as they stand.
+    private func settleLetters() { if hasMarkedText() { unmarkText(); inputContext?.discardMarkedText() } }
 
     private func changed() {
         guard !loading else { return }
@@ -248,6 +251,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
 
     /// Puts another text in place of a part, as one step that can be undone. The caret stays by its words.
     func put(_ new: String, in r: NSRange, name: String) {
+        settleLetters()
         let caret = selectedRange(), old = text.substring(with: r), shift = (new as NSString).length - r.length
         breakUndoCoalescing()
         undoManager?.beginUndoGrouping()
@@ -631,18 +635,18 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
 
     override func performDragOperation(_ d: NSDraggingInfo) -> Bool {
         let at = characterIndexForInsertion(at: convert(d.draggingLocation, from: nil))
-        if place(d.draggingPasteboard, NSRange(location: at, length: 0)) { return true }
+        if takePictures(d.draggingPasteboard, NSRange(location: at, length: 0)) { return true }
         return super.performDragOperation(d)
     }
 
     override func paste(_ sender: Any?) {
         let b = NSPasteboard.general
-        if b.string(forType: .string) == nil || !(b.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ?? []).isEmpty, place(b, selectedRange()) { return }
+        if b.string(forType: .string) == nil || !(b.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ?? []).isEmpty, takePictures(b, selectedRange()) { return }
         pasteAsPlainText(sender)
     }
 
-    /// Puts pictures into the note. Kinds that LaTeX cannot read become PNG.
-    private func place(_ b: NSPasteboard, _ r: NSRange) -> Bool {
+    /// Puts pictures into the note, each on a line of its own. Kinds that LaTeX cannot read become PNG.
+    func takePictures(_ b: NSPasteboard, _ r: NSRange) -> Bool {
         var names: [String] = []
         let files = (b.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter { Editor.pictures.contains($0.pathExtension.lowercased()) }
         func take(_ d: Data, _ name: String, _ ext: String) {
@@ -653,8 +657,13 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         for u in files { if let d = try? Data(contentsOf: u) { take(d, u.deletingPathExtension().lastPathComponent, u.pathExtension.lowercased()) } }
         if files.isEmpty, b.string(forType: .string) == nil { if let d = b.data(forType: .png) { take(d, "picture", "png") } else if let d = b.data(forType: .tiff) { take(d, "picture", "tiff") } }
         guard !names.isEmpty else { return false }
-        let line = text.lineRange(for: NSRange(location: r.location, length: 0)), starts = line.location == r.location
-        insertText((starts ? "" : "\n\n") + names.map { "![](\($0))" }.joined(separator: "\n\n") + "\n\n", replacementRange: r)
+        let t = text, line = t.lineRange(for: NSRange(location: r.location, length: 0))
+        var r = r
+        // In the middle of a line it goes below, so that no word is parted.
+        if r.length == 0, r.location > line.location { r.location = NSMaxRange(line) - (NSMaxRange(line) > line.location && t.character(at: NSMaxRange(line) - 1) == 10 ? 1 : 0) }
+        let rest = t.substring(from: NSMaxRange(r)), below = rest.hasPrefix("\n\n") ? "" : rest.hasPrefix("\n") ? "\n" : "\n\n"
+        let above = r.location > line.location ? "\n\n" : line.location == 0 || blank(line.location - 1) ? "" : "\n"
+        insertText(above + names.map { "![](\($0))" }.joined(separator: "\n\n") + below, replacementRange: r)
         return true
     }
 

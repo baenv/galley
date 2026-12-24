@@ -52,3 +52,21 @@ test "every kind of block is set" {
         assert b.pages.len() == 1
     }
 }
+
+/// The numbers are the ones real LaTeX's own trace of the page gives for the exported file.
+priv fn stands(b: Book, want: [f32]) -> bool {
+    let at: u64 = 0
+    for l in b.pages[0].lines { if at < want.len() && (l.y - TOP - want[at]).abs() < 0.2 { at += 1 } }
+    at == want.len()
+}
+
+test "the space around a title is LaTeX's" {
+    provide { std.sys.Host } {
+        let f = test_fonts()?
+        let b = Book.new()
+        b.set(f, Note.read(b"# Lecture 7 Diffusion\n\n## heat in a thin rod\n\ntoday we ask how the temperature changes.\n", Names.none(), 0))
+        assert stands(b, [12.13, 52.12, 76.58])
+        b.set(f, Note.read(b"---\ntitle: T\nauthor: A\ndate: D\n---\n\n# One\n\nText.\n", Names.none(), 0))
+        assert stands(b, [54.9, 98.92, 137.47, 185.47, 209.94])
+    }
+}

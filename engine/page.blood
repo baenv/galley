@@ -140,6 +140,9 @@ priv fn Book.line(mut b: Book, mut p: Place, slab: u32, line: u64, x: f32, heigh
     p.before = depth
 }
 
+/// Sets every line anew the next time.
+pub fn Book.forget(mut b: Book) { b.known.clear() }
+
 /// The slab under this key, or a new one to fill: true when it has to be set.
 priv fn Book.slab(mut b: Book, key: u64) -> (u32, bool) {
     if b.known.get_cloned(key) is .Some(k) {
@@ -652,18 +655,23 @@ pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
         if full {
             b.rule(mut p, 0.0, 0.0, 0.0)
             p.before = 0.0
-            b.space(Skip { w: 2.0 * EM + 12.0 })
+            b.space(Skip { w: 2.0 * EM - if own < n.blocks.len() { PARSKIP.w } else { 0.0 } })
         }
         if own < n.blocks.len() { b.text(f, n, mut p, n.blocks[own], title) }
         else { b.words(f, mut p, n.title, title) }
         if full {
-            b.space(Skip { w: 1.5 * EM })
+            // \maketitle keeps a line for the author, named or not.
+            b.space(Skip { w: 1.5 * EM + PARSKIP.w + if n.author.len() == 0 { large.leading } else { 0.0 } })
             b.words(f, mut p, n.author, large)
-            b.space(Skip { w: EM })
+            b.space(Skip { w: EM + if n.date.len() > 0 { PARSKIP.w } else { 0.0 } })
             b.words(f, mut p, n.date, large)
-            b.space(Skip { w: 9.0, stretch: 3.0, shrink: 5.0 })
+            b.space(Skip { w: 1.5 * EM })
         }
-        b.space(Skip { w: 0.5 * EM })
+        else {
+            // \vspace ends in an empty skip, so a heading's own space comes on top.
+            b.space(Skip { w: 0.5 * EM })
+            b.space(Skip { w: 0.0 })
+        }
     }
     while i < n.blocks.len() {
         let k = n.blocks[i]
