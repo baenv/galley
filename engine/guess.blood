@@ -78,7 +78,10 @@ priv fn looks(s: [u8], at: u64, end: u64, gap: bool, top: bool) -> Sight {
         if t[i] == '_' || t[i] == '{' || t[i] == '}' || t[i] == ';' && i + 1 == t.len() || starts(t, i, b"==") || starts(t, i, b"=>") || starts(t, i, b"--") || starts(t, i, b"&&") { signs += 1 }
     }
     let opens = v.code
-    v.code = !math && (brackets && signs > 0 || signs > 1 && k <= 8 || opens && !v.stop && !v.verb && (signs > 0 || brackets || k <= 3 && k > 1) || starts(t, 0, b"$ ") || c == ';' && k <= 8 || c == '{')
+    if k == 1 { v.step = false }
+    // "import numpy as np" and "from math import pi": the words of Python in their places, and no sentence has them so.
+    let tongue = k == 2 && starts(t, 0, b"import ") || k == 4 && (starts(t, 0, b"import ") && text.contains(" as ") || starts(t, 0, b"from ") && text.contains(" import "))
+    v.code = !math && (tongue || brackets && signs > 0 || signs > 1 && k <= 8 || opens && !v.stop && !v.verb && (signs > 0 || brackets || k <= 3 && k > 1) || starts(t, 0, b"$ ") || c == ';' && k <= 8 || c == '{')
     if is_marked(t) {
         let level: u64 = 0
         while level < t.len() && t[level] == '#' { level += 1 }

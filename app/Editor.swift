@@ -35,6 +35,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     private var glows: [CALayer] = [], lines_: [CALayer] = []
     private let hint = Label("", Ink.faint)
     private let picks = Picks()
+    var picking: Bool { !picks.isHidden }
 
     /// An editor over a page.
     static func make(_ paper: Paper, _ desk: Desk) -> Editor {

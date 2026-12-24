@@ -40,7 +40,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var started = false
     private var saver: Timer?, pauser: Timer?
     private var asked: Set<String> = []
-    private var ideas: [(line: String, idea: Idea)] = []
+    private(set) var ideas: [(line: String, idea: Idea)] = []
     private var asking: Task<Void, Never>?
 
     private static let watch = ProcessInfo.processInfo.environment["GALLEY_TIME"] != nil
@@ -217,12 +217,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         } else if now == nil, started, let first = notes.first { open(first.id) }
         if let hits { show(hits); return }
         var rows: [List.Row] = [.head("notes", notes.count)]
-        rows += notes.map { .note(id: $0.id, title: label($0), when: $0.pending ? "coming" : App.ago($0.changed), far: $0.pending) }
+        let names = self.names(notes)
+        rows += notes.map { .note(id: $0.id, title: names[$0.id] ?? $0.name, when: $0.pending ? "coming" : App.ago($0.changed), far: $0.pending) }
         if notes.isEmpty { rows.append(.say("No notes yet. Start one with new note, or put Markdown files in the folder.")) }
         list.show(rows, chosen: now)
     }
 
-    private func label(_ n: Store.Note) -> String { titles[n.id]?.title ?? n.name }
+
 
     private static func ago(_ d: Date) -> String {
         let s = max(0, Date().timeIntervalSince(d))
@@ -404,7 +405,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         return got
     }
 
-    private func followLink(_ i: Int) {
+    func followLink(_ i: Int) {
         guard facts.links.indices.contains(i - 1) else { return }
         let l = facts.links[i - 1]
         if l.kind == "web" { if let u = URL(string: l.to), ["http", "https", "mailto"].contains(u.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(u) }; return }
@@ -462,7 +463,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard !todo.isEmpty, let id = now else { return }
         for l in todo { asked.insert(l) }
         let was = asking
-        asking = Task { [weak self] in
+        // The engine belongs to the main thread, and the model answers on another.
+        asking = Task { @MainActor [weak self] in
             await was?.value
             for line in todo {
                 if Task.isCancelled { return }
@@ -565,7 +567,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     @objc func trash(_ s: Any?) {
         guard let id = target(s) else { return }
-        let title = store.notes[id].map(label) ?? "The note"
+        let title = store.notes[id] == nil ? "The note" : name(id)
         if id == now {
             save()
             now = nil

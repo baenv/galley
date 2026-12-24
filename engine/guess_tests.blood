@@ -108,6 +108,21 @@ bullet|- the ends are cold
 
 paragraph|and one more line here") == "" }
 
+test "reads rough notes: python" { assert misread(r"title|Lecture 7 Diffusion
+heading|check this in python
+code|import numpy as np
+code|x = np.linspace(0, np.pi, 200)
+code|u = np.sin(x) * np.exp(-0.5)
+
+heading|what to remember
+bullet|sharp corners go first
+bullet|the slowest wave stays longest
+bullet|after a long time everything is flat") == "" }
+
+test "reads rough notes: next" { assert misread(r"paragraph|The energy is one half m v squared.
+
+paragraph heading|Next.") == "" }
+
 /// The lines that are read as something else than they are.
 priv fn misread(want: str) -> str {
     let source = std.bytes.Bytes.new()

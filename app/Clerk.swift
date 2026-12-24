@@ -25,6 +25,14 @@ extension App {
         guard let title = titles[id]?.title else { return file }
         return title != file && titles.contains { $0.key != id && $0.value.title == title } ? "\(title) (\(file))" : title
     }
+    /// The same for a whole list, looking at each title once.
+    func names(_ all: [Store.Note]) -> [UInt32: String] {
+        let shared = Dictionary(all.compactMap { titles[$0.id]?.title }.map { ($0, 1) }, uniquingKeysWith: +)
+        return Dictionary(uniqueKeysWithValues: all.map { n in
+            guard let t = titles[n.id]?.title else { return (n.id, n.name) }
+            return (n.id, t != n.name && shared[t, default: 0] > 1 ? "\(t) (\(n.name))" : t)
+        })
+    }
     private func count(_ n: Int, _ one: String = "note", _ many: String? = nil) -> String { "\(n) \(n == 1 ? one : many ?? one + "s")" }
 
     // MARK: Changing notes

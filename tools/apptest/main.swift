@@ -1,5 +1,6 @@
 // Checks the whole app without showing it: types into the page, asks in the box, writes the files. Run it with tools/apptest.sh.
 import AppKit
+import PDFKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let root = FileManager.default.temporaryDirectory.appendingPathComponent("galley-apptest-\(getpid())", isDirectory: true).resolvingSymlinksInPath()
@@ -179,6 +180,58 @@ let paper = CGPDFDocument(out.appendingPathComponent("app-welcome.pdf") as CFURL
 check((paper?.numberOfPages ?? 0) > 0, "a PDF")
 check(((try? String(contentsOf: out.appendingPathComponent("app-welcome.tex"), encoding: .utf8)) ?? "").contains("\\end{document}"), "a LaTeX file")
 picture("welcome")
+
+// Links
+
+fresh()
+type("See [[Four")
+check(page.picking, "[[ asks which note")
+page.insertNewline(nil)
+check(page.string == "See [[The Fourier Series]]", "Return takes it", page.string)
+wait(0.1)
+app.followLink(1)
+check(until { app.now == id("The Fourier Series") && page.string.hasPrefix("# The Fourier") }, "the link opens it")
+
+// A lecture, written down in a hurry
+
+let rush = try String(contentsOf: here.appendingPathComponent("samples/lecture.md"), encoding: .utf8)
+fresh()
+page.insertText(rush, replacementRange: page.selectedRange())
+wait(0.2); picture("lecture-1-typed")
+ask("format this note")
+wait(0.2); picture("lecture-2-set")
+check(letters(page.string) == letters(rush) && page.string != rush, "every word of the lecture is there", page.string)
+let lecture = page.string
+try lecture.write(to: out.appendingPathComponent("app-lecture.md"), atomically: true, encoding: .utf8)
+try app.pdf(to: out.appendingPathComponent("app-lecture.pdf"))
+try app.tex(to: out.appendingPathComponent("app-lecture.tex"))
+// The words as they stand on the pages, a word parted at a line's end put together again. Formulas are drawn, so they are left out.
+let read = PDFDocument(url: out.appendingPathComponent("app-lecture.pdf"))?.string ?? ""
+func words(_ s: String) -> [String] { s.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty } }
+let inPDF = letters(read.precomposedStringWithCompatibilityMapping).lowercased()
+var from = inPDF.startIndex, lost: [String] = []
+for w in words(rush.replacingOccurrences(of: #"\$\$[^$]*\$\$"#, with: "", options: .regularExpression).replacingOccurrences(of: #"(?m)^\d\. "#, with: "", options: .regularExpression)) {
+    if let r = inPDF.range(of: w, range: from..<inPDF.endIndex), inPDF.distance(from: from, to: r.lowerBound) < 60 { from = r.upperBound } else { lost.append(w) }
+}
+check(!read.isEmpty && lost.isEmpty, "every word stands in the PDF, in its order", (lost, read.prefix(300)))
+
+app.window.setContentSize(NSSize(width: 720, height: 560))
+wait(0.2); picture("narrow")
+
+if CommandLine.arguments.contains("--ideas"), Writer.off == nil {
+    app.window.setContentSize(NSSize(width: 1160, height: 860))
+    fresh()
+    app.toggleIdeas(nil)
+    type("The energy is one half m v squared.\n\nNext.")
+    app.formatNote(nil)
+    check(until(25) { !app.ideas.isEmpty }, "a formula said in words is offered")
+    check(page.string.contains("one half m v squared"), "and nothing changes before it is taken")
+    picture("idea")
+    app.useIdea(nil)
+    check(page.string.contains("$") && !page.string.contains("one half"), "it is there when it is taken", page.string)
+    page.undoManager?.undo()
+    check(page.string.contains("one half m v squared"), "undo of the formula", page.string)
+}
 
 print("\(good) fine, \(bad) not")
 exit(bad == 0 ? 0 : 1)
