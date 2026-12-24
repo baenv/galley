@@ -1,0 +1,32 @@
+namespace galley
+
+/// Words of the given widths in points, with TeX's 10 pt spaces between them.
+priv fn words(widths: [i64]) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for w in widths {
+        if out.len() > 0 { out.push(Item { kind: .Glue, w: 218_453, stretch: 109_226, shrink: 72_818 }) }
+        out.push(Item { kind: .Box, w: w * 65_536 })
+    }
+    out.push(Item { kind: .Penalty, penalty: 10_000 })
+    out.push(Item { kind: .Glue, fil: 1 })
+    out.push(Item { kind: .Penalty, penalty: 0 - 10_000 })
+    out
+}
+
+test "badness is TeX's" {
+    assert badness(65_536, 65_536) == 100
+    assert badness(65_536, 131_072) == 12
+    assert badness(65_536 * 3, 65_536) == 2698
+    assert badness(1, 0) == 10_000
+}
+
+test "lines are chosen together, not one by one" {
+    // Taking all that fits on the first line would leave the second one far too loose.
+    let items = words([20, 20, 20, 10, 40, 30, 30, 30])
+    let ends = break_lines(items, Shape { width: 80 * 65_536 })
+    assert ends.len() == 3
+    assert ends[2].to_u64() == items.len() - 1
+    // A word wider than the line stands out of its line, as in TeX, and nothing is lost.
+    let wide = break_lines(words([30, 200, 30]), Shape { width: 80 * 65_536 })
+    assert wide.len() == 2
+}

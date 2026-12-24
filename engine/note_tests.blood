@@ -1,0 +1,59 @@
+namespace galley
+
+/// A note as a line of marks, so a test can say what was read.
+priv fn read_as(s: str, names: Names) -> str {
+    let n = Note.read(std.bytes.of_str(s), names, 99)
+    let out = std.bytes.Bytes.new()
+    if n.title.len() > 0 { out.push_str("<${n.title}>") }
+    for b in n.blocks {
+        out.push_str(match b.kind {
+            .Title => "T", .Head => "H${b.level}", .Para => "P", .Code => "C", .Rule => "R"
+            .OpenQuote => "Q{", .CloseQuote => "}", .OpenList => if b.tight { "l{" } else { "L{" }, .CloseList => "}"
+            .Item => "I${b.level}", .CloseItem => ";", .Table => "Tab${b.level}x${b.count}", .Cell => "c", .Foot => "F${b.number}"
+        })
+        if b.kind is .Table || b.count == 0 { continue }
+        out.push_byte('(')
+        for k in b.first..b.first + b.count {
+            let p = n.pieces[k]
+            if p.style > 0 { out.push_str("^${p.style}") }
+            if p.link > 0 {
+                let l = n.links[(p.link - 1).to_u64()]
+                out.push_str(match l.kind { .Web => "@", .Written => if l.id.is_some() { "!" } else { "?" }, .Found => "~" })
+            }
+            match p.op {
+                .Text => out.push_bytes(n.text.view_of()[p.from..p.to]),
+                .Math => { out.push_str("$$"); out.push_bytes(n.text.view_of()[p.from..p.to]); out.push_str("$$") }
+                .Display => { out.push_str("[["); out.push_bytes(n.text.view_of()[p.from..p.to]); out.push_str("]]") }
+                .Break => out.push_byte('/'),
+                .Foot => out.push_str("#${p.from}"),
+                .Image => out.push_str("img")
+            }
+            out.push_byte('|')
+        }
+        out.push_byte(')')
+    }
+    out.to_str() ?? ""
+}
+
+test "blocks and pieces" {
+    let no = Names.none()
+    assert read_as("# On *Light*\n\nIt is **bold *both* on**\nnow.", no) == "<On Light>T(On |^2Light|)P(It is |^1bold |^3both|^1 on| now.|)"
+    assert read_as("## A\n### B\ntext", no) == "H1(A|)H2(B|)P(text|)"
+    assert read_as("- a\n- [x] b\n  1. c", no) == "l{I0P(a|);I2P(b|)l{I0P(c|);};}"
+    assert read_as("> q\n\n---\n\n    code", no) == "Q{P(q|)}RC(^4code\n|)"
+    assert read_as(r"See [a](http://b.c) and `x_1` $a_b$ and $$c|d$$ x", no) == r"P(See |@a| and |^4x_1| |$a_b$| and |[[c|d]]| x|)"
+    assert read_as(r"A[^1] b[^2] c[^1] d[^z]", no) == "P(A[^1] b[^2] c[^1] d[^z]|)"
+}
+
+test "tables hold math with bars" {
+    assert read_as("|a|b|\n|---|:-:|\n|$$|x|$$|*y*|\n|z|", Names.none()) == "Tab2x6c(a|)c(b|)c($$|x|$$|)c(^2y|)c(z|)c"
+}
+
+test "footnotes are numbered as they are met" {
+    assert read_as("A[^b] and[^a].\n\n[^a]: First $$x$$.\n[^b]: See [[Q]].\n", Names.none()) == "P(A|#1| and|#2|.|)F1(See |?Q|.|)F2(First |$$x$$|.|)"
+}
+
+test "titles in the text become links once" {
+    let names = Names.build(["Fourier series", "Heat"], [3, 4], [true, true])
+    assert read_as("# Heat\nA fourier series is a Fourier series. [[heat|Warm]] `heat` heat", names) == "<Heat>T(Heat|)P(A |~fourier series| is a Fourier series. |!Warm| |^4heat| heat|)"
+}

@@ -1,0 +1,20 @@
+namespace galley
+
+priv fn test_math() -> MathFace needs { std.sys.Fs } fails { std.sys.IoError, BadPack, math.tex.FontError } {
+    MathFace { font: math.tex.parse_font(std.sys.Fs.read("fonts/latinmodern-math.otf")?)?, edges: test_face("latinmodern-math")?, words: test_face("lmroman10-regular")? }
+}
+
+test "formulas are set" {
+    provide { std.sys.Host } {
+        let m = test_math()?
+        let f = m.set(b"x^2", 10.0, false)?
+        assert f.inks.len() == 2
+        assert f.inks[1].y > 3.0 && f.inks[1].size == 7.0
+        for t in ["\\begin{align} a &= b \\\\[2pt] c &= d \\end{align}", "\\binom{n}{k}", "\\mathcal{L}\\{f\\}", "\\bigl(x\\bigr)", "\\text{if } x \\in \\mathbb{R}", "\\sum_{n=1}^{\\infty} \\frac{1}{n^2} = \\frac{\\pi^2}{6}", "\\operatorname{rank} A", "\\begin{equation}E=mc^2\\end{equation}"] {
+            let ok = (try m.set(std.bytes.of_str(t), 10.0, true)).is_ok()
+            assert ok
+        }
+        let bad = (try m.set(b"\\frac{1}{", 10.0, true)).is_err()
+        assert bad
+    }
+}

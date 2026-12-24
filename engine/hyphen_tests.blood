@@ -1,0 +1,24 @@
+namespace galley
+
+priv fn shown(h: Hyphens, word: str) -> str {
+    let cuts: Vec<u8> = []
+    h.cut(std.bytes.of_str(word), mut cuts)
+    let out = std.bytes.Bytes.new()
+    for i in 0..word.len() {
+        for c in cuts { if c.to_u64() == i { out.push_byte('-') } }
+        out.push_byte(word.byte(i))
+    }
+    out.to_str() ?? ""
+}
+
+test "words are cut where TeX cuts them" {
+    provide { std.sys.Host } {
+        let h = Hyphens.read(std.sys.Fs.read("fonts/hyph-en-us.pat.txt")?, std.sys.Fs.read("fonts/hyph-en-us.hyp.txt")?)
+        assert shown(h, "hyphenation") == "hy-phen-ation"
+        assert shown(h, "concatenation") == "con-cate-na-tion"
+        assert shown(h, "supercalifragilisticexpialidocious") == "su-per-cal-ifrag-ilis-tic-ex-pi-ali-do-cious"
+        assert shown(h, "table") == "ta-ble"
+        assert shown(h, "project") == "project"
+        assert shown(h, "one") == "one"
+    }
+}

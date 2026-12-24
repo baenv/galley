@@ -1,0 +1,232 @@
+/// What Markdown lacks: math, [[links]] between notes, footnotes and front matter.
+/// Each find is hidden from the Markdown parser under a blank of the same length, so every offset still
+/// points into the source and a "|" or "_" inside a formula means nothing to Markdown.
+namespace galley
+
+@derive(Copy, Eq)
+pub enum Find { Math, Display, Wiki, Foot }
+
+/// Something found at `from..to`. `a..b` is what it says: the formula, the title or the footnote's name.
+@derive(Copy)
+pub struct Found { kind: Find, from: u64, to: u64, a: u64, b: u64 }
+
+@derive(Copy)
+pub struct Slice { from: u64 = 0, to: u64 = 0 }
+
+/// A footnote's text, under its name.
+@derive(Copy)
+pub struct NoteText { name: Slice, text: Slice }
+
+pub struct Masked {
+    text: std.bytes.Bytes
+    finds: Vec<Found>
+    notes: Vec<NoteText>
+    title: Slice, author: Slice, date: Slice
+}
+
+/// The first byte of a blank, and the bytes that fill it. Neither is text a person types.
+const HOLE: u8 = 0x02
+const FILL: u8 = 0x03
+
+@inline
+priv fn is_gap(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
+priv fn line_end(s: [u8], at: u64) -> u64 {
+    let i = at
+    while i < s.len() && s[i] != '\n' { i += 1 }
+    i
+}
+
+priv fn is_blank(s: [u8], from: u64, to: u64) -> bool {
+    for i in from..to { if !is_gap(s[i]) { return false } }
+    true
+}
+
+priv fn trim(s: [u8], from: u64, to: u64) -> Slice {
+    let (a, b) = (from, to)
+    while a < b && is_gap(s[a]) { a += 1 }
+    while b > a && is_gap(s[b - 1]) { b -= 1 }
+    Slice { from: a, to: b }
+}
+
+@inline
+priv fn starts(s: [u8], at: u64, with: [u8]) -> bool {
+    if at + with.len() > s.len() { return false }
+    for i in 0..with.len() { if s[at + i] != with[i] { return false } }
+    true
+}
+
+/// Where `close` next stands at or after `at`, before an empty line, or None.
+priv fn closing(s: [u8], at: u64, close: [u8]) -> Option<u64> {
+    let i = at
+    while i < s.len() {
+        if s[i] == '\\' && close[0] != '\\' { i += 2; continue }
+        if starts(s, i, close) { return .Some(i) }
+        if s[i] == '\n' && is_blank(s, i + 1, line_end(s, i + 1)) { return .None }
+        i += 1
+    }
+    .None
+}
+
+/// Blanks `from..to` in the text; line ends stay.
+priv fn Masked.wipe(mut m: Masked, from: u64, to: u64) {
+    let cells = m.text.slice_mut(from, to)
+    for i in 0..cells.len() { if cells[i] != '\n' { cells[i] = ' ' } }
+}
+
+priv fn Masked.hide(mut m: Masked, kind: Find, from: u64, to: u64, a: u64, b: u64) {
+    m.finds.push(Found { kind, from, to, a, b })
+    let cells = m.text.slice_mut(from, to)
+    cells[0] = HOLE
+    for i in 1..cells.len() { cells[i] = FILL }
+}
+
+/// "title: On Light" between two "---" lines at the top. Answers where the note goes on.
+priv fn Masked.front(mut m: Masked, s: [u8]) -> u64 {
+    if !starts(s, 0, b"---") || !is_blank(s, 3, line_end(s, 3)) { return 0 }
+    let at = line_end(s, 0) + 1
+    let (title, author, date) = (Slice {}, Slice {}, Slice {})
+    while at < s.len() {
+        let end = line_end(s, at)
+        if starts(s, at, b"---") && is_blank(s, at + 3, end) {
+            m.title = title
+            m.author = author
+            m.date = date
+            m.wipe(0, end)
+            return end
+        }
+        let colon = at
+        while colon < end && s[colon] != ':' { colon += 1 }
+        if colon < end {
+            let v = trim(s, colon + 1, end)
+            if v.to - v.from > 1 && (s[v.from] == '"' || s[v.from] == '\'') && s[v.to - 1] == s[v.from] { v = Slice { from: v.from + 1, to: v.to - 1 } }
+            if starts(s, at, b"title:") { title = v }
+            if starts(s, at, b"author:") { author = v }
+            if starts(s, at, b"date:") { date = v }
+        }
+        at = end + 1
+    }
+    0
+}
+
+pub fn mask(s: [u8]) -> Masked {
+    let text = std.bytes.Bytes.with_capacity(s.len())
+    text.push_bytes(s)
+    let m = Masked { text, finds: [], notes: [], title: Slice {}, author: Slice {}, date: Slice {} }
+    // The two marker bytes mean nothing in a note.
+    let cells = m.text.slice_mut(0, s.len())
+    for i in 0..cells.len() { if cells[i] == HOLE || cells[i] == FILL { cells[i] = ' ' } }
+    let i = m.front(s)
+    let fresh = true
+    let gone: Vec<Slice> = []
+    while i < s.len() {
+        let b = s[i]
+        if fresh {
+            fresh = false
+            let at = i
+            while at < s.len() && at < i + 3 && s[at] == ' ' { at += 1 }
+            // A fenced block of code runs to a fence at least as long.
+            if starts(s, at, b"```") || starts(s, at, b"~~~") {
+                let run = at
+                while run < s.len() && s[run] == s[at] { run += 1 }
+                let line = line_end(s, run) + 1
+                while line < s.len() {
+                    let end = line_end(s, line)
+                    let t = trim(s, line, end)
+                    if t.to - t.from >= run - at {
+                        let same = true
+                        for k in t.from..t.to { if s[k] != s[at] { same = false } }
+                        if same { line = end; break }
+                    }
+                    line = end + 1
+                }
+                i = std.num.min(line, s.len())
+                fresh = i < s.len() && s[i] != '\n'
+                continue
+            }
+            // "[^name]: text" runs to an empty line or to the next footnote.
+            if starts(s, at, b"[^") {
+                let close = at + 2
+                while close < s.len() && s[close] != ']' && !is_gap(s[close]) { close += 1 }
+                if close > at + 2 && starts(s, close, b"]:") {
+                    let end = line_end(s, close)
+                    while end + 1 < s.len() {
+                        let next = line_end(s, end + 1)
+                        if is_blank(s, end + 1, next) || starts(s, end + 1, b"[^") { break }
+                        end = next
+                    }
+                    m.notes.push(NoteText { name: Slice { from: at + 2, to: close }, text: trim(s, close + 2, end) })
+                    gone.push(Slice { from: i, to: end })
+                    i = close + 2
+                    continue
+                }
+            }
+        }
+        if b == '\n' { fresh = true; i += 1; continue }
+        if b == '`' {
+            // Code between runs of backquotes of one length.
+            let run = i
+            while run < s.len() && s[run] == '`' { run += 1 }
+            let at = run
+            let found = false
+            while at < s.len() && !found {
+                if s[at] == '\n' && is_blank(s, at + 1, line_end(s, at + 1)) { break }
+                if s[at] != '`' { at += 1; continue }
+                let end = at
+                while end < s.len() && s[end] == '`' { end += 1 }
+                found = end - at == run - i
+                at = end
+            }
+            i = if found { at } else { run }
+            continue
+        }
+        if b == '$' {
+            if starts(s, i, b"$$") {
+                if closing(s, i + 2, b"$$") is .Some(end) && !is_blank(s, i + 2, end) {
+                    m.hide(.Display, i, end + 2, i + 2, end)
+                    i = end + 2
+                    continue
+                }
+                i += 2
+                continue
+            }
+            // "$5 and $6" is money: a formula starts with something, ends with something, and no digit follows it.
+            if i + 1 < s.len() && !is_gap(s[i + 1]) {
+                if closing(s, i + 1, b"$") is .Some(end) && !is_gap(s[end - 1]) && !(end + 1 < s.len() && s[end + 1] >= '0' && s[end + 1] <= '9') {
+                    m.hide(.Math, i, end + 1, i + 1, end)
+                    i = end + 1
+                    continue
+                }
+            }
+            i += 1
+            continue
+        }
+        if b == '\\' && i + 1 < s.len() {
+            if s[i + 1] == '[' || s[i + 1] == '(' {
+                let wide = s[i + 1] == '['
+                let end = if wide { closing(s, i + 2, b"\\]") } else { closing(s, i + 2, b"\\)") }
+                if end is .Some(e) && !is_blank(s, i + 2, e) {
+                    m.hide(if wide { .Display } else { .Math }, i, e + 2, i + 2, e)
+                    i = e + 2
+                    continue
+                }
+            }
+            i += if s[i + 1] == '\n' { 1 } else { 2 }
+            continue
+        }
+        if b == '[' && i + 1 < s.len() && (s[i + 1] == '[' || s[i + 1] == '^') {
+            let wiki = s[i + 1] == '['
+            let end = i + 2
+            while end < s.len() && s[end] != ']' && s[end] != '\n' && s[end] != '[' { end += 1 }
+            if end < s.len() && s[end] == ']' && end > i + 2 && (!wiki || starts(s, end, b"]]")) {
+                let to = if wiki { end + 2 } else { end + 1 }
+                m.hide(if wiki { .Wiki } else { .Foot }, i, to, i + 2, end)
+                i = to
+                continue
+            }
+        }
+        i += 1
+    }
+    for g in gone { m.wipe(g.from, g.to) }
+    m
+}

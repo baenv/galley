@@ -1,0 +1,410 @@
+/// Turns pieces of text into the long line that is broken, and broken lines into ink.
+namespace galley
+
+/// All that is needed to set type.
+pub struct Fonts { faces: Vec<Face>, math: MathFace, hyphens: Hyphens, sizes: Map<str, (f32, f32)> }
+
+/// The type a run is set in.
+@derive(Copy)
+pub struct Type { face: u8 = ROMAN, size: f32 = 10.95, math: f32 = 10.95 }
+
+/// The long line before it is broken.
+pub struct Row { items: Vec<Item>, inks: Vec<Ink>, bars: Vec<Bar>, priv chars: Vec<u32>, priv heads: Vec<f32>, priv cuts: Vec<u8>, pictures: Vec<Picture>, factor: i64 = 1000 }
+
+pub fn Row.new() -> Row { Row { items: [], inks: [], bars: [], chars: [], heads: [], cuts: [], pictures: [] } }
+
+/// The cut of a face for a style, in the size of the text around it.
+priv fn styled(t: Type, style: u8) -> u8 {
+    if (style & CODED) != 0 { return MONO }
+    let bold = (style & BOLDED) != 0
+    let slant = (style & SLANTED) != 0
+    if t.face == HEAD { return if slant { BOLD_ITALIC } else { HEAD } }
+    if t.face == BOLD { return if slant { BOLD_ITALIC } else { BOLD } }
+    if bold && slant { BOLD_ITALIC } else if bold { BOLD } else if slant { ITALIC } else { t.face }
+}
+
+/// TeX's space factor: how much wider the space after this character may be. 0 leaves it as it was.
+priv fn space_factor(cp: u32) -> i64 {
+    if cp == '.' || cp == '?' || cp == '!' { return 3000 }
+    if cp == ':' { return 2000 }
+    if cp == ';' { return 1500 }
+    if cp == ',' { return 1250 }
+    if cp == ')' || cp == ']' || cp == '\'' || cp == 0x2019 || cp == 0x201D { return 0 }
+    if cp >= 'A' && cp <= 'Z' { return 999 }
+    1000
+}
+
+priv fn Row.box(mut r: Row, ink: u64, w: i64, style: u8, link: u32) { r.items.push(Item { kind: .Box, w, ink: ink.to_u32(), inks: (r.inks.len() - ink).to_u32(), style, link }) }
+
+/// Sets `chars[from..to]` from x = 0; `heads` gets, for each, where its glyph starts, or -1 inside a ligature.
+priv fn Row.shape(mut r: Row, f: Fonts, from: u64, to: u64, dash: bool, face: u8, size: f32, tone: u8, want_heads: bool) -> f32 {
+    let fc = f.faces[face.to_u64()]
+    let pen: f32 = 0.0
+    let before: u16 = 0
+    for i in from..(if dash { to + 1 } else { to }) {
+        let cp: u32 = if i < to { r.chars[i] } else { '-' }
+        let g = fc.glyph(cp)
+        if g == 0 {
+            // Latin Modern Math holds many signs the text faces lack.
+            let sign = f.faces[MATH.to_u64()].glyph(cp)
+            if want_heads { r.heads.push(pen) }
+            r.inks.push(if sign != 0 { Ink { glyph: sign.to_u32(), face: MATH, tone, size, x: pen } } else { Ink { glyph: cp, face: SYSTEM, tone, size, x: pen } })
+            pen += if sign != 0 { f.faces[MATH.to_u64()].width(sign) * size } else { size }
+            before = 0
+            continue
+        }
+        if before != 0 && face != MONO {
+            let made = fc.join(before, g)
+            if made != 0 {
+                let k = r.inks.len() - 1
+                r.inks[k].glyph = made.to_u32()
+                pen = r.inks[k].x + fc.width(made) * size
+                before = made
+                if want_heads { r.heads.push(0.0 - 1.0) }
+                continue
+            }
+            pen += fc.kern(before, g) * size
+        }
+        if want_heads { r.heads.push(pen) }
+        r.inks.push(Ink { glyph: g.to_u32(), face, tone, size, x: pen })
+        pen += fc.width(g) * size
+        before = g
+    }
+    pen
+}
+
+/// Adds `chars`, a run without spaces, with every place it may be cut.
+priv fn Row.word(mut r: Row, f: Fonts, face: u8, size: f32, tone: u8, style: u8, link: u32, fresh: bool, breaks: bool) {
+    let n = r.chars.len()
+    if n == 0 { return }
+    r.heads.clear()
+    let start = r.inks.len()
+    let whole = r.shape(f, 0, n, false, face, size, tone, true)
+    r.cuts.clear()
+    // Dashes and, in long code and addresses, the signs between parts.
+    let marks: Vec<u64> = []
+    let dashed = false
+    for i in 0..n {
+        let c = r.chars[i]
+        let dash = c == '-' || c == 0x2013 || c == 0x2014
+        if dash { dashed = true }
+        if i + 1 >= n || i == 0 { continue }
+        if (style & CODED) == 0 && dash && r.chars[i + 1] != '-' { marks.push(i + 1) }
+        else if breaks && n > 12 && is_joint(c) { marks.push(i + 1) }
+    }
+    if fresh && !dashed && (style & CODED) == 0 && !breaks {
+        let a: u64 = 0
+        while a < n && !is_word(r.chars[a]) { a += 1 }
+        let word = std.bytes.Bytes.new()
+        let b = a
+        while b < n {
+            let c = lower(r.chars[b])
+            if c >= 'a' && c <= 'z' { word.push_byte(c.to_u8()) } else { break }
+            b += 1
+        }
+        if b == n || !is_word(r.chars[b]) {
+            f.hyphens.cut(word, mut r.cuts)
+            for i in 0..r.cuts.len() { marks.push(a + r.cuts[i].to_u64()) }
+        }
+    }
+    let auto = r.cuts.len() > 0
+    let ink = start
+    let x: f32 = 0.0
+    let left: u64 = 0
+    let last = r.inks.len()
+    for m in 0..marks.len() + 1 {
+        let cut = if m < marks.len() { marks[m] } else { n }
+        let split = cut < n && r.heads[cut] < 0.0
+        // Where the next part starts: at its glyph, or at the ligature that this cut parts.
+        let head = cut
+        while head < n && r.heads[head] < 0.0 { head -= 1 }
+        let next = if cut == n { whole } else { r.heads[head] }
+        let end = ink
+        while end < last && (cut == n || r.inks[end].x < next - 0.001) { r.inks[end].x -= x; end += 1 }
+        r.items.push(Item { kind: .Box, w: sp(next - x), ink: ink.to_u32(), inks: (end - ink).to_u32(), style, link })
+        if cut < n {
+            let right = if m + 1 < marks.len() { marks[m + 1] } else { n }
+            let own = r.inks.len()
+            let c = Item { kind: .Cut, auto, swaps: split, style, link, ink: own.to_u32() }
+            let to_here = r.shape(f, left, cut, auto, face, size, tone, false)
+            if split {
+                c.inks = (r.inks.len() - own).to_u32()
+                c.ends = sp(to_here) - sp(next - x)
+                c.alt = r.inks.len().to_u32()
+                let rest = r.shape(f, cut, right, false, face, size, tone, false)
+                c.alts = r.inks.len().to_u32() - c.alt
+                let stop = right
+                while stop < n && r.heads[stop] < 0.0 { stop -= 1 }
+                c.starts = sp(rest) - sp((if right == n { whole } else { r.heads[stop] }) - next)
+            }
+            else {
+                // Only the hyphen is new; its place counts from where the next part would start.
+                c.ends = sp(to_here) - sp(next - x)
+                if auto {
+                    let h = r.inks[r.inks.len() - 1]
+                    r.inks.items.truncate(own)
+                    h.x -= next - x
+                    r.inks.push(h)
+                    c.inks = 1
+                }
+                else { r.inks.items.truncate(own) }
+            }
+            r.items.push(c)
+        }
+        x = next
+        ink = end
+        left = cut
+    }
+    r.chars.clear()
+}
+
+/// The signs after which long code and web addresses may go to the next line.
+pub fn is_joint(c: u32) -> bool { c == '/' || c == '.' || c == '_' || c == '-' || c == '?' || c == '&' || c == '=' || c == ':' || c == ',' || c == '(' }
+
+priv fn Row.space(mut r: Row, f: Fonts, face: u8, size: f32, style: u8, link: u32) {
+    if r.items.len() == 0 { return }
+    if r.items[r.items.len() - 1].kind is .Glue { return }
+    let w = sp(f.faces[face.to_u64()].width(f.faces[face.to_u64()].glyph(' ')) * size)
+    if face == MONO { r.items.push(Item { kind: .Glue, w, style, link }); return }
+    let g = Item { kind: .Glue, w, stretch: w / 2, shrink: w / 3, style, link }
+    if r.factor >= 2000 { g.w += w / 3 }
+    if r.factor != 1000 { g.stretch = g.stretch * r.factor / 1000; g.shrink = g.shrink * 1000 / r.factor }
+    r.items.push(g)
+}
+
+/// Adds running text. Quotes and dashes become the signs TeX makes of `` '' -- and ---.
+pub fn Row.text(mut r: Row, f: Fonts, t: Type, s: [u8], style: u8, link: u32, tone: u8) {
+    let face = styled(t, style)
+    let code = (style & CODED) != 0
+    let address = link != 0 && !code && std.bytes.find_byte(s, 0, s.len(), ' ') >= s.len()
+    let fresh = r.items.len() == 0 || r.items[r.items.len() - 1].kind is .Glue
+    let at: u64 = 0
+    // What stands before a quote decides which way it curls.
+    let before: u32 = if fresh { ' ' } else { 'a' }
+    while at < s.len() {
+        let c = char_at(s, at)
+        at += c.len
+        let cp = c.cp
+        if cp == ' ' || cp == '\n' || cp == '\t' {
+            r.word(f, face, t.size, tone, style, link, fresh, code || address)
+            r.space(f, face, t.size, style, link)
+            fresh = true
+            before = ' '
+            continue
+        }
+        if cp == 0xA0 {
+            r.word(f, face, t.size, tone, style, link, fresh, code || address)
+            r.items.push(Item { kind: .Penalty, penalty: 10_000 })
+            r.space(f, face, t.size, style, link)
+            fresh = true
+            before = ' '
+            continue
+        }
+        if !code {
+            let open = before == ' ' || before == '(' || before == '[' || before == '{' || before == 0x2014 || before == 0x201C || before == 0x2018
+            if cp == '"' { cp = if open { 0x201C } else { 0x201D } }
+            else if cp == '\'' { cp = if open && !(at < s.len() && s[at] >= '0' && s[at] <= '9') { 0x2018 } else { 0x2019 } }
+            else if cp == '-' && at < s.len() && s[at] == '-' && !address {
+                at += 1
+                cp = 0x2013
+                if at < s.len() && s[at] == '-' { at += 1; cp = 0x2014 }
+            }
+        }
+        r.chars.push(cp)
+        before = cp
+        let sf = space_factor(cp)
+        if sf > 0 { r.factor = if r.factor < 1000 && sf > 1000 { 1000 } else { sf } }
+    }
+    r.word(f, face, t.size, tone, style, link, fresh, code || address)
+}
+
+priv fn is_relation(cp: u32) -> bool {
+    cp == '=' || cp == '<' || cp == '>' || (cp >= 0x2264 && cp <= 0x226B) || (cp >= 0x2208 && cp <= 0x220C) || (cp >= 0x2282 && cp <= 0x2289)
+        || (cp >= 0x2190 && cp <= 0x21D5) || (cp >= 0x223C && cp <= 0x2261) || cp == 0x221D || cp == 0x22A2 || cp == 0x22A8
+}
+
+priv fn is_operation(cp: u32) -> bool {
+    cp == '+' || cp == 0x2212 || cp == 0xB1 || cp == 0x2213 || cp == 0xD7 || cp == 0xF7 || cp == 0x22C5 || cp == 0x2217 || cp == 0x2218
+        || (cp >= 0x2227 && cp <= 0x222A) || (cp >= 0x2295 && cp <= 0x2299) || cp == 0x2216
+}
+
+/// Adds a formula in the text. It may be cut after an outer relation or operation, as in TeX.
+pub fn Row.formula(mut r: Row, f: Fonts, m: Formula, size: f32, tone: u8, style: u8, link: u32) {
+    let em = f.faces[MATH.to_u64()]
+    // Outer signs by place, with what their glyphs stand for.
+    let order: Vec<u64> = []
+    for i in 0..m.inks.len() {
+        let k = m.inks[i]
+        if k.y == 0.0 && k.size == size && k.face == MATH && k.x > 0.0 { order.push(i) }
+    }
+    order.sort_by { a, b => sp(m.inks[a].x).cmp(sp(m.inks[b].x)) }
+    let from: f32 = 0.0
+    let used: Vec<bool> = [false for _ in 0..m.inks.len()]
+    let bar_used: Vec<bool> = [false for _ in 0..m.bars.len()]
+    for o in order {
+        let k = m.inks[o]
+        let rel = is_glyph(em, k.glyph, true)
+        if !rel && !is_glyph(em, k.glyph, false) { continue }
+        let gap = size * (if rel { 5.0 } else { 4.0 }) / 18.0
+        let left: f32 = 0.0
+        for other in m.inks { if other.face != SYSTEM && other.x < k.x - 0.001 { left = std.num.max(left, other.x + f.faces[other.face.to_u64()].width(other.glyph.to_u16()) * other.size) } }
+        let right = k.x + em.width(k.glyph.to_u16()) * size
+        let crossed = false
+        for b in m.bars { if b.x < right && b.x + b.w > k.x { crossed = true } }
+        if crossed || left <= from || k.x - left < gap - size * 0.02 || k.x - left > gap + size * 0.2 || right + gap >= m.width { continue }
+        r.part(m, from, k.x - gap, tone, style, link, mut used, mut bar_used)
+        let give = Item { kind: .Glue, w: sp(gap), stretch: sp(if rel { gap } else { gap / 2.0 }), shrink: if rel { 0 } else { sp(gap) }, style, link }
+        r.items.push(Item { kind: .Penalty, penalty: 10_000 })
+        r.items.push(give)
+        r.part(m, k.x, right, tone, style, link, mut used, mut bar_used)
+        r.items.push(Item { kind: .Penalty, penalty: if rel { 500 } else { 700 } })
+        r.items.push(give)
+        from = right + gap
+    }
+    r.part(m, from, m.width, tone, style, link, mut used, mut bar_used)
+    r.factor = 1000
+}
+
+priv fn is_glyph(em: Face, glyph: u32, relation: bool) -> bool {
+    let g = glyph.to_u16()
+    if relation {
+        for cp in [0x3Du32, 0x3C, 0x3E] { if em.glyph(cp) == g { return true } }
+        for cp in 0x2190u32..0x22A9u32 { if is_relation(cp) && em.glyph(cp) == g { return true } }
+        return false
+    }
+    for cp in [0x2Bu32, 0xB1, 0xD7, 0xF7] { if em.glyph(cp) == g { return true } }
+    for cp in 0x2212u32..0x22C6u32 { if is_operation(cp) && em.glyph(cp) == g { return true } }
+    false
+}
+
+/// The part of a formula from `from` to `to`, as one box.
+priv fn Row.part(mut r: Row, m: Formula, from: f32, to: f32, tone: u8, style: u8, link: u32, mut used: Vec<bool>, mut bar_used: Vec<bool>) {
+    let ink = r.inks.len()
+    let bar = r.bars.len()
+    for i in 0..m.inks.len() {
+        if used[i] || m.inks[i].x >= to && to < m.width { continue }
+        used[i] = true
+        r.inks.push(Ink { x: m.inks[i].x - from, tone, ..m.inks[i] })
+    }
+    for i in 0..m.bars.len() {
+        if bar_used[i] || m.bars[i].x >= to && to < m.width { continue }
+        bar_used[i] = true
+        r.bars.push(Bar { x: m.bars[i].x - from, tone, ..m.bars[i] })
+    }
+    r.items.push(Item { kind: .Box, w: sp(to - from), ink: ink.to_u32(), inks: (r.inks.len() - ink).to_u32(), bar: bar.to_u32(), bars: (r.bars.len() - bar).to_u32(), height: m.height, depth: m.depth, style, link })
+}
+
+/// Fills out the last line and ends the paragraph.
+pub fn Row.close(mut r: Row) {
+    if r.items.len() > 0 && r.items[r.items.len() - 1].kind is .Glue { let _ = try r.items.pop() }
+    r.items.push(Item { kind: .Penalty, penalty: 10_000 })
+    r.items.push(Item { kind: .Glue, fil: 1 })
+    r.items.push(Item { kind: .Penalty, penalty: 0 - 10_000 })
+}
+
+/// How a paragraph's lines stand between the margins.
+@derive(Copy, Eq)
+pub enum Side { Both, Middle, Left, Right }
+
+/// Breaks the row and adds its lines to the slab. `left` is where they start, `at_first` what stands before the first.
+pub fn Slab.add(mut s: Slab, r: Row, left: f32, width: f32, side: Side, emergency: f32) {
+    if r.items.len() < 4 { return }
+    let ends = break_lines(r.items, Shape { width: sp(width), ragged: !(side is .Both), emergency: sp(emergency) })
+    let from: u64 = 0
+    let cut: Option<Item> = .None
+    for e in ends {
+        let end = e.to_u64()
+        let start = from
+        if cut is .None && from > 0 {
+            while start < end && (r.items[start].kind is .Glue | .Penalty) { start += 1 }
+        }
+        let last = r.items[end]
+        let ends_cut = last.kind is .Cut
+        let (w, stretch, shrink, fil): (i64, i64, i64, i64) = (0, 0, 0, 0)
+        for i in start..end {
+            let it = r.items[i]
+            w += it.w
+            stretch += it.stretch
+            shrink += it.shrink
+            fil += it.fil
+        }
+        if cut is .Some(c) { w += c.starts }
+        if ends_cut { w += last.ends }
+        let short = sp(width) - w
+        let ratio: f64 = 0.0
+        if side is .Both && fil == 0 {
+            if short > 0 && stretch > 0 { ratio = short.to_f64() / stretch.to_f64() }
+            if short < 0 && shrink > 0 { ratio = std.num.max(short.to_f64() / shrink.to_f64(), 0.0 - 1.0) }
+        }
+        let x = left + match side { .Middle => pt(short) / 2.0, .Right => pt(short), _ => 0.0 }
+        s.line(r, start, end, x, ratio, cut, if ends_cut { .Some(last) } else { .None })
+        cut = if ends_cut { .Some(last) } else { .None }
+        from = end + 1
+        if !ends_cut { from = end }
+    }
+}
+
+priv fn Slab.line(mut s: Slab, r: Row, start: u64, end: u64, x: f32, ratio: f64, before: Option<Item>, after: Option<Item>) {
+    let line = Line { inks: s.inks.len().to_u32(), bars: s.bars.len().to_u32(), zones: s.zones.len().to_u32(), feet: s.feet.len().to_u32(), hyphen: after.is_some() }
+    let pen: f64 = 0.0
+    let first_box = true
+    let last_box = end
+    if after is .Some(a) && a.swaps { while last_box > start && !(r.items[last_box - 1].kind is .Box) { last_box -= 1 }; last_box -= 1 }
+    // A rule under or through words, and a link's place, run on over the spaces between them.
+    let (struck, zone): (f32, f32) = (-1.0, -1.0)
+    let link: u32 = 0
+    for i in start..end + 1 {
+        let at = x + (pen / 65536.0).to_f32()
+        let it = if i < end { r.items[i] } else { Item { kind: .Penalty } }
+        if struck >= 0.0 && (it.style & STRUCK) == 0 { s.bars.push(Bar { x: struck, y: 2.4, w: at - struck, h: 0.4 }); struck = -1.0 }
+        if zone >= 0.0 && it.link != link { s.zones.push(Zone { x: zone, y: -3.0, w: at - zone, h: 11.0, link }); zone = -1.0 }
+        if i == end { break }
+        if it.kind is .Penalty { continue }
+        if struck < 0.0 && (it.style & STRUCK) != 0 && !(it.kind is .Glue) { struck = at }
+        if zone < 0.0 && it.link != 0 && !(it.kind is .Glue) { zone = at; link = it.link }
+        if it.kind is .Glue {
+            pen += it.w.to_f64()
+            if ratio > 0.0 { pen += it.stretch.to_f64() * ratio } else { pen += it.shrink.to_f64() * ratio }
+            continue
+        }
+        if it.kind is .Cut { continue }
+        let (ink, count) = (it.ink.to_u64(), it.inks.to_u64())
+        if first_box {
+            first_box = false
+            if before is .Some(b) && b.swaps {
+                ink = b.alt.to_u64()
+                count = b.alts.to_u64()
+                pen += b.starts.to_f64()
+                for k in ink..ink + count { let q = r.inks[k]; s.inks.push(Ink { x: q.x + at, ..q }) }
+                pen += it.w.to_f64()
+                continue
+            }
+        }
+        if i == last_box {
+            if after is .Some(a) {
+                for k in a.ink.to_u64()..a.ink.to_u64() + a.inks.to_u64() { let q = r.inks[k]; s.inks.push(Ink { x: q.x + at, ..q }) }
+            }
+        }
+        else { for k in ink..ink + count { let q = r.inks[k]; s.inks.push(Ink { x: q.x + at, ..q }) } }
+        for k in it.bar.to_u64()..it.bar.to_u64() + it.bars.to_u64() { let q = r.bars[k]; s.bars.push(Bar { x: q.x + at, ..q }) }
+        line.height = std.num.max(line.height, it.height)
+        line.depth = std.num.max(line.depth, it.depth)
+        if it.foot > 0 { s.feet.push(it.foot) }
+        if it.picture > 0 {
+            let q = r.pictures[(it.picture - 1).to_u64()]
+            s.pictures.push(Picture { x: at, ..q })
+        }
+        pen += it.w.to_f64()
+    }
+    if after is .Some(a) {
+        let at = x + (pen / 65536.0).to_f32()
+        if !a.swaps { for k in a.ink.to_u64()..a.ink.to_u64() + a.inks.to_u64() { let q = r.inks[k]; s.inks.push(Ink { x: q.x + at, ..q }) } }
+    }
+    line.ink_count = s.inks.len().to_u32() - line.inks
+    line.bar_count = s.bars.len().to_u32() - line.bars
+    line.zone_count = s.zones.len().to_u32() - line.zones
+    line.foot_count = s.feet.len().to_u32() - line.feet
+    s.last = 0.0
+    for k in line.inks.to_u64()..s.inks.len() { s.last = std.num.max(s.last, s.inks[k].x + s.inks[k].size * 0.5) }
+    s.lines.push(line)
+}

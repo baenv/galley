@@ -1,0 +1,72 @@
+/// Letters: how they are stored, their lower case, and what counts as part of a word.
+/// Text arrives in NFC, so an accented letter is one code point.
+namespace galley
+
+/// A code point and how many bytes it takes.
+@derive(Copy)
+pub struct Char { cp: u32, len: u64 }
+
+/// The code point at byte `at`. A broken sequence reads as U+FFFD, one byte long.
+@inline
+pub fn char_at(t: [u8], at: u64) -> Char {
+    let a = t[at].to_u32()
+    if a < 0x80 { return Char { cp: a, len: 1 } }
+    let left = t.len() - at
+    if a >= 0xC2 && a < 0xE0 && left > 1 { return Char { cp: ((a & 0x1F) << 6) | (t[at + 1].to_u32() & 0x3F), len: 2 } }
+    if a >= 0xE0 && a < 0xF0 && left > 2 { return Char { cp: ((a & 0x0F) << 12) | ((t[at + 1].to_u32() & 0x3F) << 6) | (t[at + 2].to_u32() & 0x3F), len: 3 } }
+    if a >= 0xF0 && a < 0xF5 && left > 3 { return Char { cp: ((a & 0x07) << 18) | ((t[at + 1].to_u32() & 0x3F) << 12) | ((t[at + 2].to_u32() & 0x3F) << 6) | (t[at + 3].to_u32() & 0x3F), len: 4 } }
+    Char { cp: 0xFFFD, len: 1 }
+}
+
+pub fn push_char(mut out: std.bytes.Bytes, cp: u32) {
+    if cp < 0x80 { out.push_byte(cp.to_u8()); return }
+    if cp < 0x800 { out.push_byte((0xC0 | (cp >> 6)).to_u8()) }
+    else {
+        if cp < 0x10000 { out.push_byte((0xE0 | (cp >> 12)).to_u8()) }
+        else { out.push_byte((0xF0 | (cp >> 18)).to_u8()); out.push_byte((0x80 | ((cp >> 12) & 0x3F)).to_u8()) }
+        out.push_byte((0x80 | ((cp >> 6) & 0x3F)).to_u8())
+    }
+    out.push_byte((0x80 | (cp & 0x3F)).to_u8())
+}
+
+/// Lower case for Latin, Greek and Cyrillic.
+pub fn lower(cp: u32) -> u32 {
+    if cp < 0x80 { return if cp >= 'A' && cp <= 'Z' { cp + 32 } else { cp } }
+    if cp >= 0xC0 && cp <= 0xDE && cp != 0xD7 { return cp + 32 }
+    if (cp >= 0x100 && cp < 0x130) || (cp >= 0x14A && cp < 0x178) || (cp >= 0x1E00 && cp < 0x1E96) || (cp >= 0x1EA0 && cp < 0x1F00) { return cp | 1 }
+    if (cp >= 0x391 && cp <= 0x3A9) || (cp >= 0x410 && cp <= 0x42F) { return cp + 32 }
+    cp
+}
+
+/// A lower-case letter without its accent, for the letters of western Europe, so that "cafe" finds "café".
+pub fn bare(cp: u32) -> u32 {
+    let c = lower(cp)
+    if c < 0xE0 || c > 0xFF { return c }
+    if c <= 0xE5 { return 'a' }
+    if c == 0xE7 { return 'c' }
+    if c >= 0xE8 && c <= 0xEB { return 'e' }
+    if c >= 0xEC && c <= 0xEF { return 'i' }
+    if c == 0xF1 { return 'n' }
+    if c >= 0xF2 && c <= 0xF6 { return 'o' }
+    if c >= 0xF9 && c <= 0xFC { return 'u' }
+    c
+}
+
+/// Letters and digits, in any script.
+pub fn is_word(cp: u32) -> bool {
+    if cp < 0x80 { return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') }
+    if cp < 0xC0 { return cp == 0xAA || cp == 0xB5 || cp == 0xBA }
+    cp != 0xD7 && cp != 0xF7 && !(cp >= 0x2000 && cp < 0x2C00) && !(cp >= 0x3000 && cp < 0x3040) && !(cp >= 0xE000 && cp < 0xF900) && cp != 0xFFFD
+}
+
+test "letters lose case and accents" {
+    let out = std.bytes.Bytes.new()
+    let t = "Café, NAÏVE Σ 𝑥"
+    let at: u64 = 0
+    while at < t.len() {
+        let c = char_at(std.bytes.of_str(t), at)
+        push_char(mut out, bare(c.cp))
+        at += c.len
+    }
+    assert out.to_str()? == "cafe, naive σ 𝑥"
+}

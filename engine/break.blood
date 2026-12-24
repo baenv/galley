@@ -1,0 +1,170 @@
+/// Line breaking as Knuth and Plass describe it and TeX does it: of all ways to cut a paragraph, the one
+/// whose lines, taken together, are the least stretched, squeezed and hyphenated.
+namespace galley
+
+@derive(Copy, Eq)
+pub enum Kind { Box, Glue, Penalty, Cut }
+
+/// One thing on the long line a paragraph is before it is broken. Lengths are in sp.
+@derive(Copy)
+pub struct Item {
+    kind: Kind
+    w: i64 = 0
+    /// Glue: how far it gives. `fil` counts endless stretch.
+    stretch: i64 = 0, shrink: i64 = 0, fil: i64 = 0
+    penalty: i64 = 0
+    /// A cut inside a word: what a line gains when it ends here, and when it starts here.
+    ends: i64 = 0, starts: i64 = 0
+    /// A cut found by the patterns, against one the text shows by a dash.
+    auto: bool = false
+    /// Box: its inks and bars. Cut: the inks to end with, and in `alt` those to start with.
+    ink: u32 = 0, inks: u32 = 0, bar: u32 = 0, bars: u32 = 0, alt: u32 = 0, alts: u32 = 0
+    /// Cut: whether the inks replace the piece of word beside it, as when it parts a ligature.
+    swaps: bool = false
+    height: f32 = 0.0, depth: f32 = 0.0
+    style: u8 = 0, link: u32 = 0, foot: u32 = 0
+    picture: u32 = 0
+}
+
+/// How a paragraph may be broken.
+@derive(Copy)
+pub struct Shape { width: i64, ragged: bool = false, emergency: i64 = 0 }
+
+const INFINITELY_BAD: i64 = 10_000
+const AWFUL: i64 = 0x3FFF_FFFF_FFFF
+
+/// TeX's measure of how bad it is to stretch by `t` what gives `s`: about 100 (t/s)^3.
+pub fn badness(t: i64, s: i64) -> i64 {
+    if t == 0 { return 0 }
+    if s <= 0 { return INFINITELY_BAD }
+    let r = if t <= 7_230_584 { (t * 297) / s } else if s >= 1_663_497 { t / (s / 297) } else { t }
+    if r > 1290 { return INFINITELY_BAD }
+    (r * r * r + 0x20000) / 0x40000
+}
+
+/// Sums up to an item, so that any stretch of the paragraph is measured by one subtraction.
+@derive(Copy)
+priv struct Sum { w: i64 = 0, stretch: i64 = 0, shrink: i64 = 0, fil: i64 = 0 }
+
+@derive(Copy)
+priv struct Node { start: Sum, fit: u8, cut: bool, demerits: i64, broken: u32 }
+
+@derive(Copy)
+priv struct Broken { at: u32, before: u32 }
+
+const NOWHERE: u32 = 0xFFFF_FFFF
+
+/// The items at which lines end. TeX's three passes: without hyphens, with them, and with emergency stretch.
+pub fn break_lines(items: [Item], shape: Shape) -> Vec<u32> {
+    let sums = Vec.with_capacity<Sum>(items.len() + 1)
+    let s = Sum {}
+    sums.push(s)
+    let cuts = false
+    for it in items {
+        if it.kind is .Cut && it.auto { cuts = true }
+        s = Sum { w: s.w + it.w, stretch: s.stretch + it.stretch, shrink: s.shrink + it.shrink, fil: s.fil + it.fil }
+        sums.push(s)
+    }
+    let first = pass(items, sums, shape, 100, false, 0, false)
+    if first.len() > 0 { return first }
+    if cuts || shape.emergency > 0 {
+        let second = pass(items, sums, shape, 200, true, 0, shape.emergency == 0)
+        if second.len() > 0 { return second }
+    }
+    pass(items, sums, shape, 200, true, shape.emergency, true)
+}
+
+/// Where the line after a break at `at` starts: spaces and penalties at its head vanish.
+priv fn after(items: [Item], sums: [Sum], at: u64) -> Sum {
+    if items[at].kind is .Cut {
+        let s = sums[at + 1]
+        return Sum { w: s.w - items[at].starts, ..s }
+    }
+    let i = at
+    while i < items.len() && (items[i].kind is .Glue | .Penalty) {
+        if i > at && items[i].kind is .Penalty && items[i].penalty <= 0 - INFINITELY_BAD { break }
+        i += 1
+    }
+    sums[i]
+}
+
+priv fn pass(items: [Item], sums: [Sum], shape: Shape, threshold: i64, hyphens: bool, emergency: i64, last_try: bool) -> Vec<u32> {
+    let broken: Vec<Broken> = []
+    let active: Vec<Node> = [Node { start: Sum {}, fit: 1, cut: false, demerits: 0, broken: NOWHERE }]
+    let kept: Vec<Node> = []
+    for at in 0..items.len() {
+        let it = items[at]
+        let penalty: i64 = 0
+        match it.kind {
+            .Box => continue
+            .Glue => { if at == 0 || !(items[at - 1].kind is .Box | .Cut) { continue } }
+            .Penalty => { if it.penalty >= INFINITELY_BAD { continue }; penalty = it.penalty }
+            .Cut => { if it.auto && !hyphens { continue }; penalty = 50 }
+        }
+        let forced = penalty <= 0 - INFINITELY_BAD
+        let here = sums[at]
+        let best: [i64; 4] = [AWFUL; 4]
+        let from: [u32; 4] = [NOWHERE; 4]
+        let least = AWFUL
+        kept.clear()
+        for a in 0..active.len() {
+            let r = active[a]
+            let short = shape.width - (here.w - r.start.w + it.ends)
+            let bad: i64 = 0
+            let fit: u64 = 1
+            if short > 0 {
+                if shape.ragged || here.fil > r.start.fil { bad = 0 }
+                else {
+                    let give = here.stretch - r.start.stretch + emergency
+                    bad = if short > 7_230_584 && give < 1_663_497 { INFINITELY_BAD } else { badness(short, give) }
+                    if bad > 12 { fit = if bad > 99 { 3 } else { 2 } }
+                }
+            }
+            else {
+                let give = here.shrink - r.start.shrink
+                bad = if 0 - short > give { INFINITELY_BAD + 1 } else { badness(0 - short, give) }
+                if bad > 12 { fit = 0 }
+            }
+            let stays = bad <= INFINITELY_BAD && !forced
+            let rescue = !stays && last_try && least == AWFUL && kept.len() == 0 && a + 1 == active.len() && bad > threshold
+            if stays { kept.push(r) }
+            if bad > threshold && !rescue { continue }
+            let d: i64 = 0
+            if !rescue {
+                d = 10 + bad
+                d = if d >= INFINITELY_BAD { 100_000_000 } else { d * d }
+                if penalty > 0 { d += penalty * penalty } else if !forced { d -= penalty * penalty }
+                if r.cut && (it.kind is .Cut) { d += 10_000 }
+                if r.cut && at + 1 == items.len() { d += 5_000 }
+                if (if fit > r.fit.to_u64() { fit - r.fit.to_u64() } else { r.fit.to_u64() - fit }) > 1 { d += 10_000 }
+            }
+            d += r.demerits
+            if d <= best[fit] {
+                best[fit] = d
+                from[fit] = r.broken
+                if d < least { least = d }
+            }
+        }
+        if least < AWFUL {
+            let start = after(items, sums, at)
+            let bound = least + 10_000
+            for f in 0..4 {
+                if best[f] > bound || best[f] == AWFUL { continue }
+                broken.push(Broken { at: at.to_u32(), before: from[f] })
+                kept.push(Node { start, fit: f.to_u8(), cut: it.kind is .Cut, demerits: best[f], broken: (broken.len() - 1).to_u32() })
+            }
+        }
+        std.mem.swap(mut active, mut kept)
+        if active.len() == 0 { return [] }
+    }
+    let win = active[0]
+    for n in active { if n.demerits < win.demerits { win = n } }
+    let out: Vec<u32> = []
+    let b = win.broken
+    while b != NOWHERE {
+        out.push(broken[b.to_u64()].at)
+        b = broken[b.to_u64()].before
+    }
+    out.reverse()
+    out
+}

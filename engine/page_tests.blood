@@ -1,0 +1,54 @@
+namespace galley
+
+priv fn long_note(paragraphs: u64) -> str {
+    let s = "# On Light\n\n"
+    for i in 0..paragraphs {
+        if i % 7 == 0 { s.push("## Part\n\n") }
+        s.push("Paragraph $i has a formula $$E = mc^2$$ and **bold** words in it. Ordinary language is what the reader meets first, and the page should look settled before a single formula is read, whatever the width of the column.\n\n")
+        if i % 9 == 4 { s.push("$$$$\\int_0^1 x^2\\,dx = \\frac{1}{3}$$$$\n\n- one item\n- another item\n\n") }
+    }
+    s
+}
+
+test "a long note fills pages without losing a line" {
+    provide { std.sys.Host } {
+        let f = test_fonts()?
+        let b = Book.new()
+        b.set(f, Note.read(std.bytes.of_str(long_note(60)), Names.none(), 0))
+        assert b.problems.len() == 0
+        assert b.pages.len() > 5
+        for p in b.pages {
+            let last: f32 = 0.0
+            for l in p.lines { if l.y > last { last = l.y } }
+            assert last <= TOP + HEIGHT + 30.01
+            for l in p.lines[0..p.lines.len() - 1] { assert l.y <= TOP + HEIGHT + 0.5 }
+        }
+    }
+}
+
+test "an edit sets only what changed" {
+    provide { std.sys.Host } {
+        let f = test_fonts()?
+        let b = Book.new()
+        let s = long_note(60)
+        b.set(f, Note.read(std.bytes.of_str(s), Names.none(), 0))
+        let first = b.pages[0].stamp
+        b.set(f, Note.read(std.bytes.of_str(s), Names.none(), 0))
+        assert b.fresh == 0 && b.pages[0].stamp == first
+        b.set(f, Note.read(std.bytes.of_str(s.replace("Paragraph 59 ", "Paragraph 59a ")), Names.none(), 0))
+        assert b.fresh == 1 && b.pages[0].stamp == first
+    }
+}
+
+test "every kind of block is set" {
+    provide { std.sys.Host } {
+        let f = test_fonts()?
+        let b = Book.new()
+        let s = "---\ntitle: T\nauthor: A\ndate: D\n---\n## H[^a]\n\n> quote\n\n1. a\n   - b\n\n   more\n2. ```\n   code\n   ```\n\n- [ ] t\n- [x] u\n\n|a|b|\n|-|-|\n|1|$$x$$|\n\n---\n\n$$\\frac{1}{$$ bad\n\n[^a]: Note.\n"
+        b.set(f, Note.read(std.bytes.of_str(s), Names.none(), 0))
+        assert b.problems.len() == 1
+        assert b.pages.len() == 1
+        b.set(f, Note.read(b"", Names.none(), 0))
+        assert b.pages.len() == 1
+    }
+}

@@ -1,0 +1,7 @@
+/// The C interface the app calls.
+Package {
+    name: "galley.cabi"
+    caps: []
+    deps: [Dep { name: "galley" }]
+    ffi: Ffi { symbols: ["galley_*"] }
+}

@@ -1,0 +1,10 @@
+/// galley's engine: Markdown in; set pages, LaTeX, search and links out. It reads no files and opens no windows.
+Package {
+    name: "galley"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "md", source: .Blood }
+        Dep { name: "math.tex", source: .Blood }
+    ]
+}

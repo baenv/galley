@@ -1,0 +1,409 @@
+/// A note as the page setter and the LaTeX writer both read it: a flat run of blocks, each with its pieces of text.
+namespace galley
+
+/// Bits of a piece's style.
+pub const BOLDED: u8 = 1
+pub const SLANTED: u8 = 2
+pub const CODED: u8 = 4
+pub const STRUCK: u8 = 8
+
+@derive(Copy, Eq)
+pub enum Op {
+    Text
+    /// `from..to` in the note's text is LaTeX.
+    Math
+    Display
+    Break
+    /// A footnote mark; `from` is its number.
+    Foot
+    /// `from..to` is the file, and the link before it holds nothing.
+    Image
+}
+
+@derive(Copy)
+pub struct Piece { op: Op, style: u8 = 0, link: u32 = 0, from: u64 = 0, to: u64 = 0, src: u32 = 0 }
+
+@derive(Copy, Eq)
+pub enum LinkKind {
+    /// A web address in `from..to` of the note's text.
+    Web
+    /// A [[link]] the person wrote. `id` is the note, when there is one.
+    Written
+    /// A title found in the text.
+    Found
+}
+
+@derive(Copy)
+pub struct Link { kind: LinkKind, from: u64, to: u64, id: Option<u32> }
+
+@derive(Copy, Eq)
+pub enum BlockKind {
+    Title
+    /// `level` 1 to 4: section, subsection, subsubsection, paragraph.
+    Head
+    Para
+    Code
+    Rule
+    OpenQuote
+    CloseQuote
+    /// `level` 1 when numbered, from `number`; `tight` when no empty lines part the items.
+    OpenList
+    CloseList
+    /// `level` 1 for an open task, 2 for a done one.
+    Item
+    CloseItem
+    /// `level` columns, whose alignments start at `number`; `level * rows` cells follow, the head first.
+    Table
+    Cell
+    /// The text of footnote `number`; these stand after all other blocks.
+    Foot
+}
+
+@derive(Copy)
+pub struct Block { kind: BlockKind, level: u64 = 0, number: u64 = 0, tight: bool = false, first: u64 = 0, count: u64 = 0, src: Slice = Slice {} }
+
+/// Something in the note that could not be set, at a place in its source.
+pub struct Problem { from: u64, to: u64, text: str }
+
+pub struct Note {
+    text: std.bytes.Bytes
+    blocks: Vec<Block>
+    pieces: Vec<Piece>
+    links: Vec<Link>
+    aligns: Vec<md.Align>
+    title: str, author: str, date: str
+    /// Whether headings carry numbers. A note that numbers its own headings keeps its own.
+    numbered: bool
+}
+
+/// What is needed while a note is read.
+priv struct Reading { seek: u64 = 0, style: u8 = 0, link: u32 = 0, feet: Vec<u64>, bold: u64 = 0, slant: u64 = 0, struck: u64 = 0 }
+
+priv fn slice_str(s: [u8], at: Slice) -> str { std.text.from_utf8_slice(s[at.from..at.to]) ?? "" }
+
+/// Adds text to the block that is being read, onto the last piece when nothing changed.
+priv fn Note.say(mut n: Note, r: Reading, first: u64, t: [u8], style: u8, src: u64) {
+    if t.len() == 0 { return }
+    let from = n.text.len()
+    n.text.push_bytes(t)
+    if n.pieces.len() > first {
+        let k = n.pieces.len() - 1
+        let p = n.pieces[k]
+        if p.op is .Text && p.style == style && p.link == r.link && p.to == from { n.pieces[k].to = n.text.len(); return }
+    }
+    n.pieces.push(Piece { op: .Text, style, link: r.link, from, to: n.text.len(), src: src.to_u32() })
+}
+
+/// The find a blank at the reading place stands for.
+priv fn Reading.next(mut r: Reading, m: Masked, len: u64) -> Option<Found> {
+    while r.seek < m.finds.len() {
+        let f = m.finds[r.seek]
+        r.seek += 1
+        if f.to - f.from == len { return .Some(f) }
+    }
+    .None
+}
+
+/// Text that may hold blanks: math, links and footnote marks come back in their places.
+priv fn Note.fill(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names, first: u64, t: [u8]) {
+    let at: u64 = 0
+    let plain: u64 = 0
+    let style = r.style
+    while at < t.len() {
+        if t[at] != HOLE { at += 1; continue }
+        n.say(r, first, t[plain..at], style, 0)
+        let end = at + 1
+        while end < t.len() && t[end] == FILL { end += 1 }
+        if r.next(m, end - at) is .Some(f) {
+            let src = f.from.to_u32()
+            match f.kind {
+                .Math | .Display => {
+                    let from = n.text.len()
+                    n.text.push_bytes(s[f.a..f.b])
+                    n.pieces.push(Piece { op: if f.kind is .Math { .Math } else { .Display }, style, link: r.link, from, to: n.text.len(), src })
+                }
+                .Wiki => {
+                    let bar = f.a
+                    while bar < f.b && s[bar] != '|' { bar += 1 }
+                    let name = f.a
+                    while name < bar && s[name] != '#' { name += 1 }
+                    let target = trim(s, f.a, name)
+                    let label = if bar < f.b { trim(s, bar + 1, f.b) } else { trim(s, f.a, f.b) }
+                    let from = n.text.len()
+                    n.text.push_bytes(s[target.from..target.to])
+                    n.links.push(Link { kind: .Written, from, to: n.text.len(), id: names.find(s[target.from..target.to]) })
+                    let outer = r.link
+                    r.link = n.links.len().to_u32()
+                    n.say(r, first, s[label.from..label.to], style, f.from)
+                    r.link = outer
+                }
+                .Foot => {
+                    let which: Option<u64> = .None
+                    for i in 0..m.notes.len() { if std.slice.eq(s[m.notes[i].name.from..m.notes[i].name.to], s[f.a..f.b]) { which = .Some(i); break } }
+                    if which is .Some(i) {
+                        let number: u64 = 0
+                        for k in 0..r.feet.len() { if r.feet[k] == i { number = k + 1 } }
+                        if number == 0 { r.feet.push(i); number = r.feet.len() }
+                        n.pieces.push(Piece { op: .Foot, from: number, src })
+                    }
+                    else { n.say(r, first, s[f.from..f.to], style, f.from) }
+                }
+            }
+        }
+        at = end
+        plain = end
+    }
+    n.say(r, first, t[plain..t.len()], style, 0)
+}
+
+/// Blanks inside text that is shown as written, such as a link's address, count as read.
+priv fn Reading.skip(mut r: Reading, m: Masked, t: [u8]) {
+    let at: u64 = 0
+    while at < t.len() {
+        if t[at] != HOLE { at += 1; continue }
+        let end = at + 1
+        while end < t.len() && t[end] == FILL { end += 1 }
+        let _ = r.next(m, end - at)
+        at = end
+    }
+}
+
+priv fn Reading.restyle(mut r: Reading) {
+    r.style = (if r.bold > 0 { BOLDED } else { 0 }) | (if r.slant % 2 == 1 { SLANTED } else { 0 }) | (if r.struck > 0 { STRUCK } else { 0 })
+}
+
+priv fn Note.inline(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names, first: u64, e: md.Inline) {
+    match e {
+        .Text { text } => n.fill(mut r, s, m, names, first, text),
+        .Code { text } => n.say(r, first, text, r.style | CODED, 0),
+        .Html { text } => {
+            if text.len() >= 4 && lower(text[1].to_u32()) == 'b' && lower(text[2].to_u32()) == 'r' && !is_word(text[3].to_u32()) { n.pieces.push(Piece { op: .Break }) }
+            else if !starts(text, 0, b"<!--") { n.say(r, first, text, r.style | CODED, 0) }
+        }
+        .Autolink { kind, text, safe } => {
+            let from = n.text.len()
+            if kind is .Email { n.text.push_str("mailto:") }
+            if kind is .Www { n.text.push_str("http://") }
+            n.text.push_bytes(text)
+            if safe { n.links.push(Link { kind: .Web, from, to: n.text.len(), id: .None }); r.link = n.links.len().to_u32() }
+            n.say(r, first, text, r.style, 0)
+            r.link = 0
+        }
+        .Open { tag } => {
+            match tag { .Em => { r.slant += 1 }, .Strong => { r.bold += 1 }, .Del => { r.struck += 1 } }
+            r.restyle()
+        }
+        .Close { tag } => {
+            match tag { .Em => { r.slant -= 1 }, .Strong => { r.bold -= 1 }, .Del => { r.struck -= 1 } }
+            r.restyle()
+        }
+        .Link { dest, safe, .. } => {
+            r.skip(m, dest)
+            if safe {
+                let from = n.text.len()
+                n.text.push_bytes(dest)
+                n.links.push(Link { kind: .Web, from, to: n.text.len(), id: .None })
+                r.link = n.links.len().to_u32()
+            }
+        }
+        .EndLink => { r.link = 0 }
+        .Image { dest, .. } => {
+            r.skip(m, dest)
+            let from = n.text.len()
+            n.text.push_bytes(dest)
+            n.pieces.push(Piece { op: .Image, from, to: n.text.len() })
+        }
+        .EndImage => {}
+        .Break { kind } => { if kind is .Hard { n.pieces.push(Piece { op: .Break }) } else { n.say(r, first, b" ", r.style, 0) } }
+    }
+}
+
+/// Reads a note. `me` is its own id, which its text never links to.
+pub fn Note.read(s: [u8], names: Names, me: u32) -> Note {
+    let m = mask(s)
+    let n = Note { text: std.bytes.Bytes.with_capacity(s.len() + 64), blocks: [], pieces: [], links: [], aligns: [], title: slice_str(s, m.title), author: slice_str(s, m.author), date: slice_str(s, m.date), numbered: true }
+    let r = Reading { feet: [] }
+    n.blocks_of(m.text.view_of(), 0, mut r, s, m, names)
+    let done: u64 = 0
+    while done < r.feet.len() {
+        let t = m.notes[r.feet[done]].text
+        n.blocks.push(Block { kind: .Foot, number: done + 1, first: n.pieces.len(), src: t })
+        r.seek = 0
+        while r.seek < m.finds.len() && m.finds[r.seek].from < t.from { r.seek += 1 }
+        // The body has the footnotes blanked, so their marks are put back from the finds.
+        let text = std.bytes.Bytes.new()
+        text.push_bytes(s[t.from..t.to])
+        let cells = text.slice_mut(0, t.to - t.from)
+        for f in m.finds {
+            if f.from < t.from || f.to > t.to { continue }
+            for i in f.from..f.to { cells[i - t.from] = if i == f.from { HOLE } else { FILL } }
+        }
+        let head = n.blocks.len() - 1
+        n.blocks_of(text.view_of(), t.from, mut r, s, m, names)
+        // A footnote is one run of text, whatever blocks it was written as.
+        n.blocks.items.truncate(head + 1)
+        n.blocks[head].count = n.pieces.len() - n.blocks[head].first
+        done += 1
+    }
+    n.head()
+    n.point(names, me)
+    n
+}
+
+priv fn Note.blocks_of(mut n: Note, body: [u8], shift: u64, mut r: Reading, s: [u8], m: Masked, names: Names) {
+    let stream = md.EventStream.new(.Gfm)
+    stream.feed(body) { b, i => n.take(b, mut i, shift, mut r, s, m, names) }
+    stream.finish { b, i => n.take(b, mut i, shift, mut r, s, m, names) }
+}
+
+priv fn Note.take(mut n: Note, b: md.Batch, mut inl: md.Inlines, shift: u64, mut r: Reading, s: [u8], m: Masked, names: Names) {
+    for e in 0..b.events.len() {
+        let at = b.sources[e]
+        let src = Slice { from: at.start + shift, to: at.end + shift }
+        let first = n.pieces.len()
+        while r.seek < m.finds.len() && m.finds[r.seek].from < src.from && src.to > src.from { r.seek += 1 }
+        match b.events[e] {
+            .Quote { count } => { for _ in 0..count { n.blocks.push(Block { kind: .OpenQuote, src }) } }
+            .EndQuote { count } => { for _ in 0..count { n.blocks.push(Block { kind: .CloseQuote, src }) } }
+            .Item { kind, position, task } => {
+                if position is .First(fit) {
+                    let start = if kind is .Ordered(k) { k } else { 1 }
+                    n.blocks.push(Block { kind: .OpenList, level: if kind is .Ordered(_) { 1 } else { 0 }, number: start, tight: fit is .Tight, src })
+                }
+                n.blocks.push(Block { kind: .Item, level: match task { .None => 0, .Unchecked => 1, .Checked => 2 }, src })
+            }
+            .EndItem => n.blocks.push(Block { kind: .CloseItem, src }),
+            .EndList { count, .. } => {
+                for _ in 0..count {
+                    n.blocks.push(Block { kind: .CloseItem, src })
+                    n.blocks.push(Block { kind: .CloseList, src })
+                }
+            }
+            .Heading { level, text } => {
+                inl.parse(text.slice(b.text)) { i => n.inline(mut r, s, m, names, first, i) }
+                n.blocks.push(Block { kind: .Head, level, first, count: n.pieces.len() - first, src })
+            }
+            .Para { text, .. } => {
+                inl.parse(text.slice(b.text)) { i => n.inline(mut r, s, m, names, first, i) }
+                if n.pieces.len() > first { n.blocks.push(Block { kind: .Para, first, count: n.pieces.len() - first, src }) }
+            }
+            .Rule => n.blocks.push(Block { kind: .Rule, src }),
+            .Code { text, .. } => {
+                n.say(r, first, unmasked(text.slice(b.text)), CODED, src.from)
+                n.blocks.push(Block { kind: .Code, first, count: n.pieces.len() - first, src })
+            }
+            .Raw { text } => {
+                let t = text.slice(b.text)
+                if !starts(t, 0, b"<!--") {
+                    n.fill(mut r, s, m, names, first, t)
+                    n.blocks.push(Block { kind: .Para, first, count: n.pieces.len() - first, src })
+                }
+            }
+            .Table { text, layout } => {
+                let t = text.slice(b.text)
+                let columns = b.columns[layout.start..layout.end]
+                let table = n.blocks.len()
+                n.blocks.push(Block { kind: .Table, level: columns.len(), number: n.aligns.len(), src })
+                for c in columns {
+                    n.aligns.push(c.align)
+                    n.cell(c.cell.slice(t), mut inl, mut r, s, m, names, src)
+                }
+                let row: Vec<md.Span> = []
+                let at = layout.body
+                while at < t.len() {
+                    let end = line_end(t, at)
+                    let line = t[at..end]
+                    row.clear()
+                    md.split_table_row(line, mut row)
+                    for c in 0..columns.len() {
+                        let cell: [u8] = if c < row.len() { row[c].slice(line) } else { line[0..0] }
+                        n.cell(cell, mut inl, mut r, s, m, names, src)
+                    }
+                    at = end + 1
+                }
+                n.blocks[table].count = n.blocks.len() - table - 1
+            }
+        }
+        r.bold = 0
+        r.slant = 0
+        r.struck = 0
+        r.link = 0
+        r.restyle()
+    }
+}
+
+/// Code as it was typed. Nothing inside a fence is ever hidden, so this only borrows.
+priv fn unmasked(t: [u8]) -> [u8] from t { t }
+
+priv fn Note.cell(mut n: Note, cell: [u8], mut inl: md.Inlines, mut r: Reading, s: [u8], m: Masked, names: Names, src: Slice) {
+    let first = n.pieces.len()
+    inl.parse_cell(cell) { i => n.inline(mut r, s, m, names, first, i) }
+    n.blocks.push(Block { kind: .Cell, first, count: n.pieces.len() - first, src })
+}
+
+/// The words of a block, without math.
+pub fn Note.words(n: Note, b: Block) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in b.first..b.first + b.count {
+        let p = n.pieces[i]
+        if p.op is .Text { out.push_bytes(n.text.view_of()[p.from..p.to]) }
+        if p.op is .Break { out.push_byte(' ') }
+    }
+    out.to_str() ?? ""
+}
+
+/// Finds the title and makes the levels below it start at the section.
+priv fn Note.head(mut n: Note) {
+    let tops: u64 = 0
+    let highest: u64 = 9
+    let leads = false
+    for i in 0..n.blocks.len() {
+        let b = n.blocks[i]
+        if !(b.kind is .Head) { continue }
+        if b.level == 1 { tops += 1; if i == 0 { leads = true } }
+        if b.level < highest { highest = b.level }
+    }
+    if leads && tops == 1 && n.title.len() == 0 {
+        n.blocks[0].kind = .Title
+        n.title = n.words(n.blocks[0]).trim()
+        highest = 9
+        for b in n.blocks { if b.kind is .Head && b.level < highest { highest = b.level } }
+    }
+    for i in 0..n.blocks.len() {
+        if !(n.blocks[i].kind is .Head) { continue }
+        n.blocks[i].level = std.num.min(n.blocks[i].level - highest + 1, 4)
+        let w = n.words(n.blocks[i])
+        if w.len() > 0 && w.byte(0) >= '0' && w.byte(0) <= '9' { n.numbered = false }
+    }
+}
+
+/// Links the first mention of every other note's title in plain running text. The source is never touched.
+priv fn Note.point(mut n: Note, names: Names, me: u32) {
+    if names.ids.len() == 0 { return }
+    let seen: Set<u32> = Set.new()
+    for l in n.links { if l.id is .Some(id) { let _ = seen.insert(id) } }
+    let hits: Vec<Named> = []
+    let out: Vec<Piece> = []
+    for i in 0..n.blocks.len() {
+        let b = n.blocks[i]
+        let first = out.len()
+        for k in b.first..b.first + b.count {
+            let p = n.pieces[k]
+            let open = p.op is .Text && p.link == 0 && (p.style & CODED) == 0 && (b.kind is .Para | .Cell | .Foot)
+            if !open { out.push(p); continue }
+            names.scan(n.text.view_of()[p.from..p.to], mut hits)
+            let at = p.from
+            for h in hits {
+                if h.id == me || !seen.insert(h.id) { continue }
+                if p.from + h.from > at { out.push(Piece { from: at, to: p.from + h.from, ..p }) }
+                n.links.push(Link { kind: .Found, from: p.from + h.from, to: p.from + h.to, id: .Some(h.id) })
+                out.push(Piece { from: p.from + h.from, to: p.from + h.to, link: n.links.len().to_u32(), ..p })
+                at = p.from + h.to
+            }
+            if at < p.to { out.push(Piece { from: at, ..p }) }
+        }
+        n.blocks[i].first = first
+        n.blocks[i].count = if b.kind is .Table { b.count } else { out.len() - first }
+    }
+    n.pieces = out
+}

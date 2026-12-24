@@ -1,0 +1,21 @@
+namespace galley
+
+priv fn named(t: str) -> str {
+    let titles: Vec<str> = ["Fourier series", "Fourier", "Heat equation", "The heat", "Café"]
+    let n = Names.build(titles, [0, 1, 2, 3, 4], [true, true, true, true, true])
+    let hits: Vec<Named> = []
+    n.scan(std.bytes.of_str(t), mut hits)
+    let out = ""
+    for h in hits { out.push("${h.id}(${t[h.from..h.to]})") }
+    out
+}
+
+test "titles are found at word edges, longest first" {
+    assert named("A Fourier  series of fourier's work") == "0(Fourier  series)1(fourier)"
+    assert named("Fourierism") == ""
+    assert named("Two heat equations, one CAFÉ.") == "2(heat equation)4(CAFÉ)"
+    assert named("solve the heat equation") == "3(the heat)"
+    let n = Names.build(["On Light"], [7], [false])
+    assert n.find(b"on  light").unwrap_or(0) == 7
+    assert n.find(b"on lights").is_none()
+}

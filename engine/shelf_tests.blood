@@ -1,0 +1,47 @@
+namespace galley
+
+priv fn small_shelf() -> Shelf {
+    let s = Shelf.new()
+    s.put(1, "Heat equation", b"The heat equation $u_t = k u_{xx}$ describes diffusion in a rod. See [[Fourier series]].")
+    s.put(2, "Fourier series", b"A periodic function is a sum of sines and cosines. Convergence is subtle.")
+    s.put(3, "Convergence", b"A series converges when its partial sums do. Uniform convergence keeps continuity.")
+    s.put(4, "Bread", b"Flour, water, salt and yeast. Knead, rest, bake. The oven needs heat.")
+    s.put(5, "Diffusion", b"Particles spread by random walks; the density obeys the heat equation in the limit of a long rod.")
+    s
+}
+
+test "search ranks titles, whole queries and unfinished words" {
+    let s = small_shelf()
+    assert s.search("heat equation", 10)[0].id == 1
+    assert s.search("sines cos", 10)[0].id == 2
+    assert s.search("knead", 10)[0].title == "Bread"
+    assert s.search("converg", 10)[0].id == 3
+    assert s.search("zebra", 10).len() == 0
+    assert s.search("  ", 10).len() == 0
+    let h = s.search("yeast", 1)
+    assert h[0].marks.len() == 2
+    assert h[0].snippet.contains("salt and yeast")
+}
+
+test "links go both ways and follow a rename" {
+    let s = small_shelf()
+    let k = s.kin(2)
+    assert k.back.len() == 1 && k.back[0].id == 1 && k.back[0].why == "written"
+    let d = s.kin(5)
+    assert d.links.len() == 1 && d.links[0].why == "found"
+    s.put(1, "Rods", b"nothing")
+    assert s.kin(2).back.len() == 0 && s.kin(5).links.len() == 0
+    s.drop(2)
+    s.drop(1)
+    assert s.search("rods", 10).len() == 1 && s.docs.len() == 3
+}
+
+test "notes about the same thing are related" {
+    let s = Shelf.new()
+    s.put(1, "One", b"Eigenvalues of a symmetric matrix are real, and its eigenvectors are orthogonal.")
+    s.put(2, "Two", b"The matrix has real eigenvalues; choose orthogonal eigenvectors.")
+    s.put(3, "Three", b"Buy milk and call the plumber about the sink.")
+    s.put(4, "Four", b"The train leaves at noon and the plumber comes on Friday.")
+    let k = s.kin(1)
+    assert k.related.len() == 1 && k.related[0].id == 2
+}

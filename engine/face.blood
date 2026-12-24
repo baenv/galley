@@ -1,0 +1,122 @@
+/// Faces: the numbers of a font, read from the packs that tools/fontpack.py writes.
+namespace galley
+
+/// The faces of a page. The app draws with the same numbers.
+pub const ROMAN: u8 = 0
+pub const ITALIC: u8 = 1
+pub const BOLD: u8 = 2
+pub const BOLD_ITALIC: u8 = 3
+pub const MONO: u8 = 4
+/// Bold cut for 12 pt and up, for headings.
+pub const HEAD: u8 = 5
+/// Roman cut for 17 pt, for the title.
+pub const TITLE: u8 = 6
+/// Roman cuts for 12, 9 and 8 pt: the author, footnotes and footnote marks.
+pub const LARGE: u8 = 7
+pub const NOTE: u8 = 8
+pub const MARK: u8 = 9
+pub const MATH: u8 = 10
+pub const FACES: u64 = 11
+/// A letter no face has: the app draws the code point itself, one em wide.
+pub const SYSTEM: u8 = 31
+
+/// Code points with a direct table: Latin, Greek, Cyrillic and general punctuation.
+const NEAR: u64 = 0x2100
+
+@derive(Copy) priv struct Span { from: u32, to: u32, glyph: u32 }
+@derive(Copy) priv struct Join { left: u16, right: u16, made: u16 }
+
+/// One font. Every length is a part of the em.
+pub struct Face {
+    advance: Vec<f32>, low: Vec<f32>, high: Vec<f32>
+    ascent: f32 = 0.7, descent: f32 = 0.2
+    near: Vec<u16>
+    priv spans: Vec<Span>, priv pairs: Vec<u32>, priv kerns: Vec<f32>, priv joins: Vec<Join>
+}
+
+pub struct BadPack { at: u64 }
+
+/// Reads little-endian numbers.
+priv struct Reader { at: u64 = 0 }
+
+priv fn Reader.u16(mut r: Reader, d: [u8]) -> u32 fails { BadPack } {
+    if r.at + 2 > d.len() { fail BadPack { at: r.at } }
+    let v = d[r.at].to_u32() | (d[r.at + 1].to_u32() << 8)
+    r.at += 2
+    v
+}
+
+priv fn Reader.i16(mut r: Reader, d: [u8]) -> i32 fails { BadPack } { r.u16(d)?.to_u16().to_i16().to_i32() }
+
+priv fn Reader.u32(mut r: Reader, d: [u8]) -> u32 fails { BadPack } {
+    let low = r.u16(d)?
+    low | (r.u16(d)? << 16)
+}
+
+pub fn Face.blank() -> Face { Face { advance: [], low: [], high: [], near: [], spans: [], pairs: [], kerns: [], joins: [] } }
+
+pub fn Face.read(d: [u8]) -> Face fails { BadPack } {
+    if d.len() < 12 || d[0] != 'G' || d[1] != 'L' || d[2] != 'M' || d[3] != '1' { fail BadPack { at: 0 } }
+    let r = Reader { at: 4 }
+    let em = r.u16(d)?.to_f32()
+    let glyphs = r.u16(d)?.to_u64()
+    let f = Face.blank()
+    f.ascent = r.i16(d)?.to_f32() / em
+    f.descent = 0.0 - r.i16(d)?.to_f32() / em
+    for _ in 0..glyphs { f.advance.push(r.u16(d)?.to_f32() / em) }
+    for _ in 0..glyphs {
+        f.low.push(r.i16(d)?.to_f32() / em)
+        f.high.push(r.i16(d)?.to_f32() / em)
+    }
+    f.near = [0u16 for _ in 0..NEAR]
+    for _ in 0..r.u32(d)?.to_u64() {
+        let s = Span { from: r.u32(d)?, to: r.u32(d)?, glyph: r.u32(d)? }
+        if s.to < s.from || s.glyph.to_u64() + (s.to - s.from).to_u64() >= glyphs { fail BadPack { at: r.at } }
+        for cp in s.from..s.to + 1 {
+            if cp.to_u64() >= NEAR { break }
+            f.near[cp.to_u64()] = (s.glyph + cp - s.from).to_u16()
+        }
+        f.spans.push(s)
+    }
+    for _ in 0..r.u32(d)?.to_u64() {
+        f.pairs.push(r.u32(d)?)
+        f.kerns.push(r.u32(d)?.to_i32().to_f32() / em)
+    }
+    for _ in 0..r.u32(d)?.to_u64() {
+        f.joins.push(Join { left: r.u16(d)?.to_u16(), right: r.u16(d)?.to_u16(), made: r.u16(d)?.to_u16() })
+        let _ = r.u16(d)?
+    }
+    f
+}
+
+/// The glyph of a code point, or 0 when the font lacks it.
+@inline
+pub fn Face.glyph(f: Face, cp: u32) -> u16 {
+    if cp.to_u64() < f.near.len() { return f.near[cp.to_u64()] }
+    let (lo, hi): (u64, u64) = (0, f.spans.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        let s = f.spans[mid]
+        if cp < s.from { hi = mid } else if cp > s.to { lo = mid + 1 } else { return (s.glyph + cp - s.from).to_u16() }
+    }
+    0
+}
+
+@inline
+pub fn Face.width(f: Face, g: u16) -> f32 { if g.to_u64() < f.advance.len() { f.advance[g.to_u64()] } else { 0.0 } }
+
+pub fn Face.kern(f: Face, left: u16, right: u16) -> f32 {
+    let key = (left.to_u32() << 16) | right.to_u32()
+    let (lo, hi): (u64, u64) = (0, f.pairs.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if f.pairs[mid] < key { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < f.pairs.len() && f.pairs[lo] == key { f.kerns[lo] } else { 0.0 }
+}
+
+/// The ligature two glyphs make, such as "fi", or 0.
+pub fn Face.join(f: Face, left: u16, right: u16) -> u16 {
+    for j in f.joins { if j.left == left && j.right == right { return j.made } }
+    0
+}

@@ -1,0 +1,156 @@
+/// The titles of all notes as one Aho-Corasick automaton: a text is read once, byte by byte, and every
+/// title in it is found, however many titles there are.
+namespace galley
+
+pub struct Names {
+    /// Which of the used bytes a byte is, or 0. Few bytes occur in titles, so rows stay short.
+    priv class: [u8; 256]
+    priv width: u64
+    priv next: Vec<u32>
+    /// The title that ends in a state, as its index in `ids` plus one, and the next shorter one that ends there too.
+    priv ends: Vec<u32>, priv shorter: Vec<u32>
+    priv ids: Vec<u32>, priv lengths: Vec<u32>
+    priv exact: Map<str, u32>
+}
+
+/// A title in a text: `from..to` names the note `id`.
+@derive(Copy)
+pub struct Named { from: u64, to: u64, id: u32 }
+
+/// Titles past this many states only answer to [[links]].
+const MOST_STATES: u64 = 120_000
+
+/// Lower case, with every run of spaces as one.
+pub fn folded(t: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(t.len())
+    let at: u64 = 0
+    while at < t.len() {
+        let c = char_at(t, at)
+        at += c.len
+        if c.cp <= ' ' || c.cp == 0xA0 { if out.len() > 0 && out.view_of()[out.len() - 1] != ' ' { out.push_byte(' ') } }
+        else { push_char(mut out, lower(c.cp)) }
+    }
+    out
+}
+
+pub fn Names.none() -> Names {
+    Names { class: [0; 256], width: 1, next: [], ends: [], shorter: [], ids: [], lengths: [], exact: Map.new() }
+}
+
+/// Builds the automaton. `spoken` says which titles are also looked for in plain text.
+pub fn Names.build(titles: [str], ids: [u32], spoken: [bool]) -> Names {
+    let n = Names.none()
+    let keys: Vec<std.bytes.Bytes> = []
+    let used: u64 = 1
+    for i in 0..titles.len() {
+        let key = folded(std.bytes.of_str(titles[i]))
+        let name = (key.to_str() ?? "").trim()
+        if name.len() > 0 && !n.exact.contains(name) { n.exact.insert(name.clone(), ids[i]) }
+        let k = std.bytes.Bytes.new()
+        if spoken[i] {
+            k.push_str(name)
+            for b in k.view_of() { if n.class[b.to_u64()] == 0 && used < 250 { n.class[b.to_u64()] = used.to_u8(); used += 1 } }
+        }
+        keys.push(move k)
+    }
+    n.width = used
+    for _ in 0..used { n.next.push(0) }
+    n.ends.push(0)
+    for i in 0..keys.len() {
+        let k = keys[i].view_of()
+        if k.len() == 0 || n.ends.len() + k.len() > MOST_STATES { continue }
+        let state: u64 = 0
+        for b in k {
+            let at = state * used + n.class[b.to_u64()].to_u64()
+            if n.next[at] == 0 {
+                n.next[at] = n.ends.len().to_u32()
+                n.ends.push(0)
+                for _ in 0..used { n.next.push(0) }
+            }
+            state = n.next[at].to_u64()
+        }
+        if n.ends[state] != 0 { continue }
+        n.ids.push(ids[i])
+        n.lengths.push(k.len().to_u32())
+        n.ends[state] = n.ids.len().to_u32()
+    }
+    // Breadth first: a missing step goes where the longest suffix that is also a prefix goes.
+    let states = n.ends.len()
+    n.shorter = [0u32 for _ in 0..states]
+    let back = [0u32 for _ in 0..states]
+    let queue: Vec<u32> = []
+    for c in 0..used { if n.next[c] != 0 { queue.push(n.next[c]) } }
+    let head: u64 = 0
+    while head < queue.len() {
+        let s = queue[head].to_u64()
+        head += 1
+        let f = back[s].to_u64()
+        n.shorter[s] = if n.ends[f] != 0 { f.to_u32() } else { n.shorter[f] }
+        for c in 0..used {
+            let to = n.next[s * used + c]
+            let other = n.next[f * used + c]
+            if to == 0 { n.next[s * used + c] = other }
+            else { back[to.to_u64()] = other; queue.push(to) }
+        }
+    }
+    n
+}
+
+/// The note a [[link]] means, whatever its case.
+pub fn Names.find(n: Names, title: [u8]) -> Option<u32> { n.exact.get_cloned((folded(title).to_str() ?? "").trim()) }
+
+/// Every title in `t` at word edges, left to right, the longest where several start or overlap.
+/// A plural "s" after a title still counts and stays out of the match.
+pub fn Names.scan(n: Names, t: [u8], mut out: Vec<Named>) {
+    out.clear()
+    if n.ids.len() == 0 { return }
+    let starts: Vec<u32> = []
+    let bytes = std.bytes.Bytes.new()
+    let state: u64 = 0
+    let at: u64 = 0
+    let before: u32 = ' '
+    while at < t.len() {
+        let c = char_at(t, at)
+        let space = c.cp <= ' ' || c.cp == 0xA0
+        if space && before == ' ' { at += c.len; continue }
+        bytes.clear()
+        if space { bytes.push_byte(' ') } else { push_char(mut bytes, lower(c.cp)) }
+        for b in bytes.view_of() {
+            starts.push(at.to_u32())
+            let k = n.class[b.to_u64()].to_u64()
+            state = if k == 0 { 0 } else { n.next[state * n.width + k].to_u64() }
+        }
+        before = if space { ' ' } else { c.cp }
+        at += c.len
+        let s = if n.ends[state] != 0 { state } else { n.shorter[state].to_u64() }
+        while s != 0 {
+            let which = (n.ends[s] - 1).to_u64()
+            let from = starts[starts.len() - n.lengths[which].to_u64()].to_u64()
+            if edge(t, from, at) { keep(mut out, Named { from, to: at, id: n.ids[which] }) }
+            s = n.shorter[s].to_u64()
+        }
+    }
+}
+
+priv fn edge(t: [u8], from: u64, to: u64) -> bool {
+    if from > 0 {
+        let i = from - 1
+        while i > 0 && t[i] >= 0x80 && t[i] < 0xC0 { i -= 1 }
+        if is_word(char_at(t, i).cp) { return false }
+    }
+    if to >= t.len() { return true }
+    let next = char_at(t, to)
+    if !is_word(next.cp) { return true }
+    next.cp == 's' && (to + 1 >= t.len() || !is_word(char_at(t, to + 1).cp))
+}
+
+/// Adds a match, unless one that starts earlier or runs longer already covers it.
+priv fn keep(mut out: Vec<Named>, m: Named) {
+    while out.len() > 0 {
+        let last = out[out.len() - 1]
+        if last.to <= m.from { break }
+        if last.from < m.from || (last.from == m.from && last.to >= m.to) { return }
+        let _ = out.pop() ?? last
+    }
+    out.push(m)
+}

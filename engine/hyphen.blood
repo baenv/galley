@@ -1,0 +1,88 @@
+/// Where English words may be cut at a line end: Liang's patterns, as TeX uses them.
+namespace galley
+
+/// The patterns as a tree of letters. Slot 26 is the dot that marks a word's edge.
+pub struct Hyphens {
+    priv next: Vec<u32>, priv first: Vec<u32>, priv count: Vec<u8>, priv levels: Vec<u8>
+    priv known: Map<str, Vec<u8>>
+}
+
+const FANOUT: u64 = 27
+
+priv fn slot(b: u8) -> u64 { if b >= 'a' && b <= 'z' { (b - 'a').to_u64() } else { 26 } }
+
+priv fn Hyphens.node(mut h: Hyphens) -> u32 {
+    for _ in 0..FANOUT { h.next.push(0) }
+    h.first.push(0)
+    h.count.push(0)
+    (h.first.len() - 1).to_u32()
+}
+
+/// Reads the patterns (".ach4") and the exceptions ("ta-ble"), one to a line.
+pub fn Hyphens.read(patterns: [u8], exceptions: [u8]) -> Hyphens {
+    let h = Hyphens { next: [], first: [], count: [], levels: [], known: Map.new() }
+    let _ = h.node()
+    let levels: Vec<u8> = []
+    let node: u64 = 0
+    let pending: u8 = 0
+    for i in 0..patterns.len() + 1 {
+        let b = if i < patterns.len() { patterns[i] } else { '\n' }
+        if b >= '0' && b <= '9' { pending = b - '0'; continue }
+        if b == '\n' || b == '\r' || b == ' ' {
+            levels.push(pending)
+            if node != 0 {
+                h.first[node] = h.levels.len().to_u32()
+                h.count[node] = levels.len().to_u8()
+                for l in levels { h.levels.push(l) }
+            }
+            levels.clear()
+            node = 0
+            pending = 0
+            continue
+        }
+        levels.push(pending)
+        pending = 0
+        let at = node * FANOUT + slot(b)
+        if h.next[at] == 0 { h.next[at] = h.node() }
+        node = h.next[at].to_u64()
+    }
+    let word = std.bytes.Bytes.new()
+    let cuts: Vec<u8> = []
+    for i in 0..exceptions.len() + 1 {
+        let b = if i < exceptions.len() { exceptions[i] } else { '\n' }
+        if b >= 'a' && b <= 'z' { word.push_byte(b); continue }
+        if b == '-' { cuts.push(word.len().to_u8()); continue }
+        if word.len() > 0 { h.known.insert(word.to_str() ?? "", cuts.clone()) }
+        word.clear()
+        cuts.clear()
+    }
+    h
+}
+
+/// Puts into `cuts` every place a lower-case a to z word may be cut, as a count of letters before the cut.
+/// At least two letters stay before a cut and three after it.
+pub fn Hyphens.cut(h: Hyphens, word: [u8], mut cuts: Vec<u8>) {
+    cuts.clear()
+    let n = word.len()
+    if n < 5 || n > 60 || h.first.len() == 0 { return }
+    if h.known.len() > 0 {
+        if h.known.get_view(std.text.from_utf8_slice(word) ?? "") is .Some(set) {
+            for c in set.view_of() { cuts.push(c) }
+            return
+        }
+    }
+    let levels = [0u8 for _ in 0..n + 3]
+    for from in 0..n + 1 {
+        let node: u64 = 0
+        for at in from..n + 2 {
+            let b: u8 = if at == 0 || at == n + 1 { '.' } else { word[at - 1] }
+            node = h.next[node * FANOUT + slot(b)].to_u64()
+            if node == 0 { break }
+            let first = h.first[node].to_u64()
+            for k in 0..h.count[node].to_u64() {
+                if h.levels[first + k] > levels[from + k] { levels[from + k] = h.levels[first + k] }
+            }
+        }
+    }
+    for i in 2..n - 2 { if levels[i + 1] % 2 == 1 { cuts.push(i.to_u8()) } }
+}

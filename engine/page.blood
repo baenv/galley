@@ -1,0 +1,877 @@
+/// Pages: every block becomes lines, spaces and penalties on one long column, which is then cut into pages.
+/// The sizes and spaces are those of LaTeX's article class at 11 pt on A4.
+namespace galley
+
+pub const PAGE_WIDTH: f32 = 597.508
+pub const PAGE_HEIGHT: f32 = 845.047
+pub const LEFT: f32 = 118.27
+pub const TOP: f32 = 127.27
+pub const WIDTH: f32 = 360.0
+const HEIGHT: f32 = 595.8
+const EM: f32 = 10.95
+const EX: f32 = 4.7143
+const LEADING: f32 = 13.6
+
+/// Space that gives.
+@derive(Copy)
+priv struct Skip { w: f32, stretch: f32 = 0.0, shrink: f32 = 0.0 }
+
+@derive(Copy, Eq)
+priv enum VKind { Line, Space, Penalty }
+
+@derive(Copy)
+priv struct V {
+    kind: VKind
+    skip: Skip = Skip { w: 0.0 }
+    penalty: i64 = 0
+    height: f32 = 0.0, depth: f32 = 0.0
+    slab: u32 = 0, line: u32 = 0, x: f32 = 0.0
+    link: u32 = 0
+    src: Slice = Slice {}
+}
+
+/// A line on its page. `y` is its baseline, from the page's top.
+@derive(Copy)
+pub struct Placed { slab: u32, line: u32, x: f32, y: f32, height: f32, depth: f32, link: u32, src: Slice }
+
+pub struct Page { lines: Vec<Placed>, stamp: u64 }
+
+/// A set note. Lines stay in the cache between edits, so only what changed is set again.
+pub struct Book {
+    pages: Vec<Page>
+    slabs: Vec<Slab>
+    problems: Vec<Problem>
+    priv known: Map<u64, u32>
+    priv used: Vec<bool>
+    priv column: Vec<V>
+    /// Lines that were set anew the last time, for tests and timing.
+    fresh: u64 = 0
+}
+
+pub fn Book.new() -> Book { Book { pages: [], slabs: [], problems: [], known: Map.new(), used: [], column: [] } }
+
+/// Where a block stands: between which margins, in which lists.
+priv struct Place {
+    left: f32 = 0.0, width: f32 = WIDTH, depth: u64 = 0
+    levels: Vec<Level>
+    /// The space between paragraphs here.
+    parskip: Skip = Skip { w: 0.0, stretch: 1.0 }
+    before: f32 = -1000.0
+    /// Whether the last thing was a heading, which keeps the next line with it.
+    after_head: bool = false
+    /// The label of an item whose text has not begun.
+    label: Option<(u64, u64)> = .None
+    last_width: f32 = 0.0
+    /// Whether running text came last. After anything else LaTeX puts \partopsep more around a list.
+    after_text: bool = false
+}
+
+
+@derive(Copy)
+priv struct Level { quote: bool, ordered: bool, number: u64, tight: bool, bullets: u64, numbers: u64, left: f32, width: f32, parskip: Skip, topsep: Skip, items: u64 = 0 }
+
+@overflow(wrap)
+priv fn mixed(h: u64, v: u64) -> u64 { (h ^ v) * 0x100_0000_01B3 }
+
+@overflow(wrap)
+priv fn mixed_bytes(h: u64, t: [u8]) -> u64 {
+    let v = h
+    for b in t { v = (v ^ b.to_u64()) * 0x100_0000_01B3 }
+    v ^ (v >> 29)
+}
+
+/// The space around what `p.depth` lists deep opens here.
+priv fn Place.around(p: Place) -> Skip {
+    let s = topsep(p.depth + 1)
+    if p.after_text { return s }
+    if p.depth >= 2 { return Skip { w: s.w + 1.0, stretch: s.stretch, shrink: s.shrink + 1.0 } }
+    Skip { w: s.w + 3.0, stretch: s.stretch + 1.0, shrink: s.shrink + 1.0 }
+}
+
+priv fn Skip.and(a: Skip, b: Skip) -> Skip { Skip { w: a.w + b.w, stretch: a.stretch + b.stretch, shrink: a.shrink + b.shrink } }
+
+priv fn topsep(depth: u64) -> Skip { if depth <= 1 { Skip { w: 9.0, stretch: 3.0, shrink: 5.0 } } else if depth == 2 { Skip { w: 4.5, stretch: 2.0, shrink: 1.0 } } else { Skip { w: 2.0, stretch: 1.0, shrink: 1.0 } } }
+priv fn parsep(depth: u64) -> Skip { if depth <= 1 { Skip { w: 4.5, stretch: 2.0, shrink: 1.0 } } else if depth == 2 { Skip { w: 2.0, stretch: 1.0, shrink: 1.0 } } else { Skip { w: 0.0 } } }
+priv fn itemsep(depth: u64) -> Skip { if depth <= 1 { parsep(1) } else { Skip { w: 2.0, stretch: 1.0, shrink: 1.0 } } }
+priv fn margin(depth: u64) -> f32 { EM * match depth { 0 | 1 => 2.5, 2 => 2.2, 3 => 1.87, 4 => 1.7, _ => 1.0 } }
+
+priv fn Book.penalty(mut b: Book, p: i64) { b.column.push(V { kind: .Penalty, penalty: p }) }
+priv fn Book.space(mut b: Book, s: Skip) { b.column.push(V { kind: .Space, skip: s }) }
+
+/// LaTeX's \addvspace: two spaces in a row become the larger one.
+priv fn Book.widen(mut b: Book, s: Skip) {
+    let n = b.column.len()
+    if n > 0 && b.column[n - 1].kind is .Space {
+        if b.column[n - 1].skip.w < s.w { b.column[n - 1].skip = s }
+        return
+    }
+    b.space(s)
+}
+
+/// Adds a line at the distance `leading` from the one before.
+priv fn Book.line(mut b: Book, mut p: Place, slab: u32, line: u64, x: f32, height: f32, depth: f32, leading: f32, link: u32, src: Slice) {
+    if p.before > -999.0 {
+        let gap = leading - p.before - height
+        b.space(Skip { w: if gap < 0.0 { 1.0 } else { gap } })
+    }
+    b.column.push(V { kind: .Line, height, depth, slab, line: line.to_u32(), x, link, src })
+    p.before = depth
+}
+
+/// The slab under this key, or a new one to fill: true when it has to be set.
+priv fn Book.slab(mut b: Book, key: u64) -> (u32, bool) {
+    if b.known.get_cloned(key) is .Some(k) {
+        b.used[k.to_u64()] = true
+        return (k, false)
+    }
+    b.slabs.push(Slab.new())
+    b.used.push(true)
+    let k = (b.slabs.len() - 1).to_u32()
+    b.known.insert(key, k)
+    b.fresh += 1
+    (k, true)
+}
+
+/// The first link of a block, less one: slabs count their links from here, so that they can be used again.
+priv fn base_link(n: Note, first: u64, to: u64) -> u32 {
+    for i in first..to { if n.pieces[i].link > 0 { return n.pieces[i].link - 1 } }
+    0
+}
+
+priv fn link_tone(n: Note, link: u32) -> u8 {
+    if link == 0 { return BLACK }
+    let l = n.links[(link - 1).to_u64()]
+    match l.kind { .Web => WEB, .Written => if l.id.is_some() { LINKED } else { MISSING }, .Found => AUTO }
+}
+
+priv fn key_of(n: Note, first: u64, to: u64, base: u32) -> u64 {
+    let h: u64 = 0xCBF2_9CE4_8422_2325
+    for i in first..to {
+        let p = n.pieces[i]
+        let op: u64 = match p.op { .Text => 1, .Math => 2, .Display => 3, .Break => 4, .Foot => 5, .Image => 6 }
+        h = mixed(h, op | (p.style.to_u64() << 8) | (link_tone(n, p.link).to_u64() << 16) | ((if p.link > 0 { p.link - base } else { 0 }).to_u64() << 24))
+        if p.op is .Foot { h = mixed(h, p.from) } else { h = mixed_bytes(h, n.text.view_of()[p.from..p.to]) }
+    }
+    h
+}
+
+/// Puts pieces on a row.
+priv fn Row.pieces(mut r: Row, f: Fonts, t: Type, n: Note, first: u64, to: u64, base: u32, width: f32, mut problems: Vec<Problem>) {
+    for i in first..to {
+        let p = n.pieces[i]
+        let tone = link_tone(n, p.link)
+        let link = if p.link > 0 { p.link - base } else { 0 }
+        let s = n.text.view_of()[p.from..if p.op is .Foot { p.from } else { p.to }]
+        match p.op {
+            .Text => r.text(f, t, s, p.style, link, tone),
+            .Math => {
+                let made: Option<Formula> = try { Option.Some(f.math.set(s, t.math, false)?) } catch { BadMath { why } => { problems.push(Problem { from: p.src.to_u64(), to: p.src.to_u64() + s.len() + 2, text: why }); Option<Formula>.None } }
+                if made is .Some(m) { r.formula(f, m, t.math, tone, p.style, link) } else { r.text(f, t, s, p.style | CODED, 0, WRONG) }
+            }
+            .Break => {
+                if r.items.len() > 0 && r.items[r.items.len() - 1].kind is .Glue { let _ = try r.items.pop() }
+                if r.items.len() > 0 {
+                    r.items.push(Item { kind: .Penalty, penalty: 10_000 })
+                    r.items.push(Item { kind: .Glue, fil: 1 })
+                    r.items.push(Item { kind: .Penalty, penalty: 0 - 10_000 })
+                }
+            }
+            .Foot => {
+                let ink = r.inks.len()
+                let mark = r.width_of(f, "${p.from}", MARK, t.size * 8.0 / 10.95, 0.0, t.size * 0.413)
+                r.items.push(Item { kind: .Box, w: sp(mark), ink: ink.to_u32(), inks: (r.inks.len() - ink).to_u32(), foot: p.from.to_u32() })
+            }
+            .Image => {
+                let (w, h) = f.sizes.get_cloned(std.text.from_utf8_slice(s) ?? "") ?? (0.0f32, 0.0f32)
+                if w > 0.0 && h > 0.0 {
+                    let fit = std.num.min(std.num.min(width / w, 1.0), 400.0 / h)
+                    r.pictures.push(Picture { x: 0.0, y: 0.0, w: w * fit, h: h * fit, from: 0, to: (i - first).to_u32() })
+                    r.items.push(Item { kind: .Box, w: sp(w * fit), height: h * fit, picture: r.pictures.len().to_u32() })
+                }
+                else { r.text(f, t, s, CODED, 0, WRONG) }
+            }
+            .Display => {}
+        }
+    }
+}
+
+priv fn Row.width_of(mut r: Row, f: Fonts, s: str, face: u8, size: f32, x: f32, y: f32) -> f32 { f.faces[face.to_u64()].run(s, face, size, x, y, mut r.inks) }
+
+/// How running text goes on the page.
+@derive(Copy)
+priv struct Manner { t: Type = Type {}, leading: f32 = LEADING, side: Side = .Both, indent: f32 = 0.0, club: i64 = 150, inner: i64 = 0, height: f32 = 7.5, depth: f32 = 2.2 }
+
+/// Sets text pieces as lines, with formulas on their own lines where they stand.
+priv fn Book.text(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block, m: Manner) {
+    let first = k.first
+    let end = k.first + k.count
+    let base = base_link(n, first, end)
+    let from = first
+    let started = false
+    while from < end {
+        if n.pieces[from].op is .Display {
+            b.display(f, n, mut p, n.pieces[from], started, k.src)
+            started = true
+            from += 1
+            continue
+        }
+        let to = from
+        while to < end && !(n.pieces[to].op is .Display) { to += 1 }
+        // Spaces between a formula and the text beside it are nothing.
+        let blank = true
+        for i in from..to { if !(n.pieces[i].op is .Text) || !is_blank(n.text.view_of(), n.pieces[i].from, n.pieces[i].to) { blank = false } }
+        if blank { from = to; continue }
+        let indent = if started { 0.0 } else { m.indent }
+        let key = mixed(mixed(mixed(key_of(n, from, to, base), sp(p.width).to_u64()), sp(m.t.size).to_u64() ^ (m.t.face.to_u64() << 40)), sp(indent).to_u64() ^ (if m.side is .Both { 0 } else { 1 << 50 }))
+        let (id, fresh) = b.slab(key)
+        if fresh {
+            let r = Row.new()
+            if indent > 0.0 { r.items.push(Item { kind: .Box, w: sp(indent) }) }
+            let before = b.problems.len()
+            r.pieces(f, m.t, n, from, to, base, p.width, mut b.problems)
+            r.close()
+            // A block with a mistake is read again each time, so that the mistake is told each time.
+            if b.problems.len() > before { let _ = b.known.remove(key) }
+            b.slabs[id.to_u64()].add(r, 0.0, p.width, m.side, 3.0 * m.t.size)
+            for q in mut b.slabs[id.to_u64()].pictures {
+                let piece = n.pieces[from + q.to.to_u64()]
+                q.from = piece.from.to_u32()
+                q.to = piece.to.to_u32()
+            }
+        }
+        let lines = b.slabs[id.to_u64()].lines.len()
+        if !started { b.space(p.parskip) }
+        for i in 0..lines {
+            let l = b.slabs[id.to_u64()].lines[i]
+            let height = std.num.max(l.height, m.height)
+            if p.label is .Some(tag) {
+                p.label = .None
+                b.label(f, mut p, tag.0, tag.1, height, m.depth, k.src)
+                b.line(mut p, id, i, p.left, height, std.num.max(l.depth, m.depth), 0.0, base, k.src)
+                // The label and the line share a baseline.
+                let c = b.column.len()
+                b.column[c - 2] = V { kind: .Space, skip: Skip { w: 0.0 - height - m.depth } }
+            }
+            else { b.line(mut p, id, i, p.left, height, std.num.max(l.depth, m.depth), m.leading, base, k.src) }
+            if i + 1 < lines {
+                let hold = m.inner
+                if i == 0 { hold += m.club }
+                if i + 2 == lines { hold += if to < end { 50 } else { 150 } }
+                if l.hyphen { hold += 100 }
+                if hold != 0 { b.penalty(std.num.min(hold, 10_000)) }
+            }
+        }
+        p.last_width = b.slabs[id.to_u64()].last
+        started = true
+        from = to
+    }
+}
+
+/// A formula on its own line, as TeX places it: closer when the line above is short.
+priv fn Book.display(mut b: Book, f: Fonts, n: Note, mut p: Place, piece: Piece, started: bool, src: Slice) {
+    let s = n.text.view_of()[piece.from..piece.to]
+    let key = mixed(mixed_bytes(0x9E37_79B9_7F4A_7C15, s), sp(p.width).to_u64())
+    let (id, fresh) = b.slab(key)
+    if fresh {
+        let made: Option<Formula> = try { Option.Some(f.math.set(s, EM, true)?) } catch { BadMath { why } => { b.problems.push(Problem { from: piece.src.to_u64(), to: piece.src.to_u64() + s.len() + 4, text: why }); Option<Formula>.None } }
+        let slab = Slab.new()
+        if made is .Some(m) {
+            let x = (p.width - m.width) / 2.0
+            for i in m.inks { slab.inks.push(Ink { x: i.x + x, ..i }) }
+            for i in m.bars { slab.bars.push(Bar { x: i.x + x, ..i }) }
+            slab.lines.push(Line { height: m.height, depth: m.depth, ink_count: slab.inks.len().to_u32(), bar_count: slab.bars.len().to_u32() })
+            slab.last = x
+        }
+        else {
+            let r = Row.new()
+            r.text(f, Type {}, s, CODED, 0, WRONG)
+            r.close()
+            slab.add(r, 0.0, p.width, .Middle, 0.0)
+            slab.last = 0.0
+            let _ = b.known.remove(key)
+        }
+        b.slabs[id.to_u64()] = slab
+    }
+    let x = b.slabs[id.to_u64()].last
+    if !started { p.last_width = p.width * 0.6 }
+    let short = p.last_width + 2.0 * EM <= x
+    b.penalty(10_000)
+    b.space(if short { Skip { w: 0.0, stretch: 3.0 } } else { Skip { w: 11.0, stretch: 3.0, shrink: 6.0 } })
+    for i in 0..b.slabs[id.to_u64()].lines.len() {
+        let l = b.slabs[id.to_u64()].lines[i]
+        b.line(mut p, id, i, p.left, std.num.max(l.height, 1.0), l.depth, LEADING, 0, src)
+    }
+    b.penalty(0)
+    b.space(if short { Skip { w: 6.5, stretch: 3.5, shrink: 3.0 } } else { Skip { w: 11.0, stretch: 3.0, shrink: 6.0 } })
+    p.last_width = p.width
+}
+
+pub fn roman(n: u64, upper: bool) -> str {
+    let out = ""
+    let left = n
+    let values: [u64; 13] = [1000, 900, 500, 400, 100, 90, 50, 40, 10, 9, 5, 4, 1]
+    let small = ["m", "cm", "d", "cd", "c", "xc", "l", "xl", "x", "ix", "v", "iv", "i"]
+    let large = ["M", "CM", "D", "CD", "C", "XC", "L", "XL", "X", "IX", "V", "IV", "I"]
+    for i in 0..13 { while left >= values[i] { out.push(if upper { large[i] } else { small[i] }); left -= values[i] } }
+    out
+}
+
+priv fn letter(n: u64, upper: bool) -> str {
+    if n == 0 || n > 26 { return "$n" }
+    let out = std.bytes.Bytes.new()
+    let first: u8 = if upper { 'A' } else { 'a' }
+    out.push_byte(first + (n - 1).to_u8())
+    out.to_str() ?? ""
+}
+
+/// What stands before an item: LaTeX's numbers and bullets by depth, or the box of a task.
+pub fn item_mark(ordered: bool, depth: u64, number: u64) -> str {
+    if ordered { return match depth { 0 | 1 => "$number.", 2 => "(${letter(number, false)})", 3 => "${roman(number, false)}.", _ => "${letter(number, true)}." } }
+    match depth { 0 | 1 => "\u{2022}", 2 => "\u{2013}", 3 => "\u{2217}", _ => "\u{00B7}" }
+}
+
+/// Puts an item's label left of its text, on a line of its own that the text then shares.
+priv fn Book.label(mut b: Book, f: Fonts, mut p: Place, task: u64, number: u64, height: f32, depth: f32, src: Slice) {
+    let v = p.levels[p.levels.len() - 1]
+    let text = if task == 1 { "\u{25A1}" } else if task == 2 { "\u{22A0}" } else { item_mark(v.ordered, if v.ordered { v.numbers } else { v.bullets }, number) }
+    let (id, fresh) = b.slab(mixed_bytes(0xA5A5 + task, std.bytes.of_str(text)))
+    if fresh {
+        let r = Row.new()
+        let bold = !v.ordered && v.bullets == 2 && task == 0
+        r.text(f, Type { face: if bold { BOLD } else { ROMAN } }, std.bytes.of_str(text), 0, 0, 0)
+        r.close()
+        b.slabs[id.to_u64()].add(r, 0.0, 0.0, .Right, 0.0)
+        // The first line may have been found too wide for no width at all; its ink is what counts.
+    }
+    b.line(mut p, id, 0, p.left - EM * 0.5, height, depth, LEADING, 0, src)
+}
+
+/// An item that starts with something other than text still shows its label.
+priv fn Book.lone_label(mut b: Book, f: Fonts, mut p: Place, src: Slice) {
+    if p.label is .Some(tag) {
+        p.label = .None
+        b.space(p.parskip)
+        b.label(f, mut p, tag.0, tag.1, 7.5, 2.2, src)
+        b.penalty(10_000)
+    }
+}
+
+/// A rule across `w`, as a line of its own that adds only its thickness.
+priv fn Book.rule(mut b: Book, mut p: Place, x: f32, w: f32, thick: f32, src: Slice) {
+    let (id, fresh) = b.slab(mixed(mixed(0x5252, sp(w).to_u64()), sp(thick).to_u64()))
+    if fresh {
+        let slab = Slab.new()
+        slab.bars.push(Bar { x: 0.0, y: 0.0, w, h: thick })
+        slab.lines.push(Line { height: thick, bar_count: 1 })
+        b.slabs[id.to_u64()] = slab
+    }
+    b.column.push(V { kind: .Line, height: thick, slab: id, x, src })
+    p.before = -1000.0
+}
+
+priv fn Book.code(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block) {
+    b.lone_label(f, mut p, k.src)
+    let around = p.around()
+    b.penalty(if p.after_head { 10_000 } else { 0 - 51 })
+    b.widen(around.and(p.parskip))
+    let size: f32 = 10.0
+    let fit = (p.width / (size * 0.525) + 0.01).to_u64()
+    let text = if k.count > 0 { n.text.view_of()[n.pieces[k.first].from..n.pieces[k.first + k.count - 1].to] } else { n.text.view_of()[0..0] }
+    let at: u64 = 0
+    let row: Vec<u32> = []
+    let rows: u64 = 0
+    while at < text.len() {
+        let end = line_end(text, at)
+        row.clear()
+        while at < end {
+            let c = char_at(text, at)
+            at += c.len
+            if c.cp == '\t' { row.push(' '); while row.len() % 4 != 0 { row.push(' ') } }
+            else if c.cp != '\r' { row.push(c.cp) }
+        }
+        at = end + 1
+        let from: u64 = 0
+        loop {
+            let to = std.num.min(from + fit, row.len())
+            let key: u64 = 0xC0DE
+            for i in from..to { key = mixed(key, row[i].to_u64()) }
+            let (id, fresh) = b.slab(key)
+            if fresh {
+                let slab = Slab.new()
+                let face = f.faces[MONO.to_u64()]
+                let pen: f32 = 0.0
+                for i in from..to {
+                    let g = face.glyph(row[i])
+                    if row[i] != ' ' { slab.inks.push(if g != 0 { Ink { glyph: g.to_u32(), face: MONO, size, x: pen } } else { Ink { glyph: row[i], face: SYSTEM, size, x: pen } }) }
+                    pen += size * (if g != 0 { 0.525 } else { 1.05 })
+                }
+                slab.lines.push(Line { ink_count: slab.inks.len().to_u32() })
+                b.slabs[id.to_u64()] = slab
+            }
+            if rows > 0 { b.penalty(0) }
+            b.line(mut p, id, 0, p.left, 6.1, 2.2, 12.0, 0, k.src)
+            rows += 1
+            from = to
+            if from >= row.len() { break }
+        }
+    }
+    b.penalty(0 - 51)
+    b.widen(around)
+}
+
+/// The widths of a table's columns: as wide as their text, unless the page is too narrow for that.
+pub fn column_widths(natural: [f32], width: f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    let total: f32 = 0.0
+    for w in natural { total += w; out.push(w) }
+    let room = width - 12.0 * natural.len().to_f32()
+    if total <= room { return out }
+    // Narrow columns keep their width; the wide ones share what is left by how much they hold.
+    let share = room / natural.len().to_f32()
+    let (kept, wide): (f32, f32) = (0.0, 0.0)
+    for w in natural { if w <= share { kept += w } else { wide += w } }
+    for i in 0..out.len() { if out[i] > share { out[i] = out[i] * (room - kept) / wide } }
+    out
+}
+
+/// The natural widths of a table's columns.
+pub fn natural_widths(f: Fonts, n: Note, at: u64) -> Vec<f32> {
+    let t = n.blocks[at]
+    let out = [0.0f32 for _ in 0..t.level]
+    let none: Vec<Problem> = []
+    for c in 0..t.count {
+        let k = n.blocks[at + 1 + c]
+        let r = Row.new()
+        r.pieces(f, Type {}, n, k.first, k.first + k.count, 0, WIDTH, mut none)
+        let w: i64 = 0
+        for i in r.items { w += i.w }
+        let i = c % t.level
+        out[i] = std.num.max(out[i], pt(w))
+    }
+    out
+}
+
+priv fn Book.table(mut b: Book, f: Fonts, n: Note, mut p: Place, at: u64) {
+    let t = n.blocks[at]
+    if t.level == 0 { return }
+    b.lone_label(f, mut p, t.src)
+    let natural = natural_widths(f, n, at)
+    let widths = column_widths(natural, p.width)
+    let total: f32 = 12.0 * t.level.to_f32()
+    let wraps = false
+    for i in 0..widths.len() { total += widths[i]; if widths[i] < natural[i] - 0.01 { wraps = true } }
+    let x = p.left + (p.width - total) / 2.0
+    let hold: i64 = if t.count / t.level > 20 { 0 } else { 10_000 }
+    let around = p.around()
+    b.penalty(if p.after_head { 10_000 } else { 0 - 51 })
+    b.widen(around.and(p.parskip))
+    b.rule(mut p, x, total, 0.876, t.src)
+    b.penalty(10_000)
+    b.space(Skip { w: 3.064 })
+    for row in 0..t.count / t.level {
+        // A row is one line of the column, whatever its cells hold.
+        let first = at + 1 + row * t.level
+        let key = mixed(0x7AB1E, sp(total).to_u64())
+        let base: u32 = 0
+        for c in 0..t.level {
+            let k = n.blocks[first + c]
+            if base == 0 { base = base_link(n, k.first, k.first + k.count) }
+        }
+        for c in 0..t.level {
+            let k = n.blocks[first + c]
+            key = mixed(mixed(key, key_of(n, k.first, k.first + k.count, base)), sp(widths[c]).to_u64() ^ (match n.aligns[t.number + c] { .Center => 1 << 40, .Right => 2 << 40, _ => 0 }))
+        }
+        let (id, fresh) = b.slab(key)
+        if fresh {
+            let slab = Slab.new()
+            let before = b.problems.len()
+            let pen: f32 = 6.0
+            let deep: u64 = 0
+            let parts: Vec<Slab> = []
+            for c in 0..t.level {
+                let k = n.blocks[first + c]
+                let r = Row.new()
+                r.pieces(f, Type {}, n, k.first, k.first + k.count, base, widths[c], mut b.problems)
+                r.close()
+                let part = Slab.new()
+                part.add(r, pen, widths[c] + 0.01, match n.aligns[t.number + c] { .Center => .Middle, .Right => .Right, _ => .Left }, 0.0)
+                deep = std.num.max(deep, part.lines.len())
+                parts.push(move part)
+                pen += widths[c] + 12.0
+            }
+            if b.problems.len() > before { let _ = b.known.remove(key) }
+            // The cells' lines become one line, the lower ones hung below the baseline.
+            let down: f32 = 0.0
+            let tall: f32 = 9.52
+            let low: f32 = 4.08
+            for i in 0..deep {
+                let (up, under): (f32, f32) = (0.0, 0.0)
+                for q in parts { if i < q.lines.len() { up = std.num.max(up, q.lines[i].height); under = std.num.max(under, q.lines[i].depth) } }
+                if i == 0 { tall = std.num.max(tall, up + 1.0) } else { down += std.num.max(LEADING, up + 6.0) }
+                for q in parts {
+                    if i >= q.lines.len() { continue }
+                    let l = q.lines[i]
+                    for j in l.inks.to_u64()..(l.inks + l.ink_count).to_u64() { slab.inks.push(Ink { y: q.inks[j].y - down, ..q.inks[j] }) }
+                    for j in l.bars.to_u64()..(l.bars + l.bar_count).to_u64() { slab.bars.push(Bar { y: q.bars[j].y - down, ..q.bars[j] }) }
+                    for j in l.zones.to_u64()..(l.zones + l.zone_count).to_u64() { slab.zones.push(Zone { y: q.zones[j].y - down, ..q.zones[j] }) }
+                    for j in l.feet.to_u64()..(l.feet + l.foot_count).to_u64() { slab.feet.push(q.feet[j]) }
+                }
+                low = std.num.max(4.08, under + 1.0) + down
+            }
+            slab.lines.push(Line { height: tall, depth: low, ink_count: slab.inks.len().to_u32(), bar_count: slab.bars.len().to_u32(), zone_count: slab.zones.len().to_u32(), foot_count: slab.feet.len().to_u32() })
+            b.slabs[id.to_u64()] = slab
+        }
+        let l = b.slabs[id.to_u64()].lines[0]
+        b.column.push(V { kind: .Line, height: l.height, depth: l.depth, slab: id, x, link: base, src: t.src })
+        b.penalty(if row == 0 { 10_000 } else { hold })
+        if row == 0 {
+            b.space(Skip { w: 1.886 })
+            b.rule(mut p, x, total, 0.5475, t.src)
+            b.penalty(10_000)
+            b.space(Skip { w: 3.064 })
+        }
+    }
+    b.space(Skip { w: 1.886 })
+    b.rule(mut p, x, total, 0.876, t.src)
+    p.before = 0.0
+    b.penalty(0 - 51)
+    b.widen(around)
+}
+
+/// Sets a note, using again every line the last setting shares with this one.
+pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
+    b.column.clear()
+    b.problems.clear()
+    b.fresh = 0
+    for i in 0..b.used.len() { b.used[i] = false }
+    let p = Place { levels: [] }
+    let numbers: [u64; 3] = [0; 3]
+    let large = Manner { t: Type { face: LARGE, size: 12.0, math: 12.0 }, leading: 14.0, side: .Middle, height: 9.8, depth: 4.2, inner: 10_000 }
+    let i: u64 = 0
+    let told = false
+    // A title from the front matter stands where the first heading would.
+    let titled = n.title.len() > 0 || n.author.len() > 0 || n.date.len() > 0
+    if titled {
+        let full = n.author.len() > 0 || n.date.len() > 0
+        let title = Manner { t: Type { face: TITLE, size: 17.28, math: 17.28 }, leading: 22.0, side: .Middle, height: 12.0, depth: 3.5, inner: 10_000 }
+        let src = if n.blocks.len() > 0 && n.blocks[0].kind is .Title { n.blocks[0].src } else { Slice {} }
+        if full {
+            b.rule(mut p, 0.0, 0.0, 0.0, src)
+            p.before = 0.0
+            b.space(Skip { w: 2.0 * EM + 12.0 })
+        }
+        if n.blocks.len() > 0 && n.blocks[0].kind is .Title { b.text(f, n, mut p, n.blocks[0], title) }
+        else { b.words(f, mut p, n.title, title, src) }
+        if full {
+            b.space(Skip { w: 1.5 * EM })
+            b.words(f, mut p, n.author, large, src)
+            b.space(Skip { w: EM })
+            b.words(f, mut p, n.date, large, src)
+            b.space(Skip { w: 9.0, stretch: 3.0, shrink: 5.0 })
+        }
+        b.space(Skip { w: 1.5 * EM })
+        told = true
+    }
+    while i < n.blocks.len() {
+        let k = n.blocks[i]
+        match k.kind {
+            .Title => { p.after_head = !(n.author.len() > 0 || n.date.len() > 0) && told }
+            .Head => {
+                b.lone_label(f, mut p, k.src)
+                let size = Manner { t: Type { face: HEAD, size: 14.4, math: 14.4 }, leading: 18.0, inner: 10_000, club: 0, height: 9.9, depth: 2.8 }
+                if k.level == 2 { size.t = Type { face: HEAD, size: 12.0, math: 12.0 }; size.leading = 14.0; size.height = 8.3; size.depth = 2.4 }
+                if k.level > 2 { size.t = Type { face: BOLD }; size.leading = LEADING; size.height = 7.6; size.depth = 2.2 }
+                if !p.after_head {
+                    b.penalty(0 - 300)
+                    b.widen(if k.level == 1 { Skip { w: 3.5 * EX, stretch: EX, shrink: 0.2 * EX } } else { Skip { w: 3.25 * EX, stretch: EX, shrink: 0.2 * EX } })
+                }
+                let label = ""
+                if n.numbered && k.level <= 3 {
+                    let v = k.level - 1
+                    numbers[v] += 1
+                    for d in v + 1..3 { numbers[d] = 0 }
+                    label = match v { 0 => "${numbers[0]}", 1 => "${numbers[0]}.${numbers[1]}", _ => "${numbers[0]}.${numbers[1]}.${numbers[2]}" }
+                }
+                b.head(f, n, mut p, k, size, label)
+                b.penalty(10_000)
+                b.space(if k.level == 1 { Skip { w: 2.3 * EX, stretch: 0.2 * EX } } else { Skip { w: 1.5 * EX, stretch: 0.2 * EX } })
+                p.after_head = true
+            }
+            .Para => {
+                let inside = p.levels.len() > 0
+                let opens = p.label.is_some()
+                b.text(f, n, mut p, k, Manner { indent: if inside || p.after_head { 0.0 } else { 17.0 }, club: if p.after_head { 10_000 } else { 150 } })
+                if opens { p.label = .None }
+                p.after_head = false
+            }
+            .Code => { b.code(f, n, mut p, k); p.after_head = false }
+            .Rule => {
+                b.lone_label(f, mut p, k.src)
+                let around = p.around()
+                b.penalty(0 - 51)
+                b.widen(around.and(p.parskip))
+                b.space(Skip { w: LEADING - 0.4 - std.num.max(p.before, 0.0) })
+                b.rule(mut p, p.left + p.width / 4.0, p.width / 2.0, 0.4, k.src)
+                p.before = 0.0
+                b.penalty(0 - 51)
+                b.widen(around)
+                p.after_head = false
+            }
+            .OpenQuote | .OpenList => {
+                b.lone_label(f, mut p, k.src)
+                let quote = k.kind is .OpenQuote
+                let (bullets, numbered): (u64, u64) = (0, 0)
+                for v in p.levels { if !v.quote { if v.ordered { numbered += 1 } else { bullets += 1 } } }
+                if !quote { if k.level == 1 { numbered += 1 } else { bullets += 1 } }
+                let gap = p.around()
+                p.depth += 1
+                if p.after_head { b.penalty(10_000) }
+                else {
+                    b.penalty(0 - 51)
+                    b.widen(gap.and(p.parskip))
+                }
+                p.levels.push(Level { quote, ordered: k.level == 1, number: k.number, tight: k.tight, bullets, numbers: numbered, left: p.left, width: p.width, parskip: p.parskip, topsep: gap })
+                let m = margin(p.depth)
+                p.left += m
+                p.width -= if quote { 2.0 * m } else { m }
+                p.parskip = if !quote && k.tight { Skip { w: 0.0 } } else { parsep(p.depth) }
+                if quote { b.space(Skip { w: 0.0 - p.parskip.w, stretch: 0.0 - p.parskip.stretch, shrink: 0.0 - p.parskip.shrink }) }
+            }
+            .Item => {
+                let d = p.levels.len() - 1
+                let v = p.levels[d]
+                if v.items > 0 {
+                    b.penalty(0 - 51)
+                    b.widen(if v.tight { Skip { w: 0.0 } } else { itemsep(p.depth) })
+                }
+                else { b.space(Skip { w: 0.0 - p.parskip.w, stretch: 0.0 - p.parskip.stretch, shrink: 0.0 - p.parskip.shrink }) }
+                p.levels[d].items += 1
+                p.label = .Some((k.level, v.number + v.items))
+            }
+            .CloseItem => b.lone_label(f, mut p, k.src),
+            .CloseQuote | .CloseList => {
+                let v = p.levels.pop() ?? Level { quote: true, ordered: false, number: 0, tight: false, bullets: 0, numbers: 0, left: 0.0, width: WIDTH, parskip: p.parskip, topsep: Skip { w: 0.0 } }
+                p.left = v.left
+                p.width = v.width
+                p.parskip = v.parskip
+                p.depth -= 1
+                b.penalty(0 - 51)
+                b.widen(v.topsep)
+                p.after_head = false
+            }
+            .Table => { b.table(f, n, mut p, i); i += k.count; p.after_head = false }
+            .Cell => {}
+            .Foot => break
+        }
+        p.after_text = k.kind is .Para
+        i += 1
+    }
+    // Footnotes are set last and placed first: a page keeps room for those its lines call for.
+    let notes: Vec<Vec<V>> = []
+    while i < n.blocks.len() {
+        let k = n.blocks[i]
+        i += 1
+        if !(k.kind is .Foot) { continue }
+        let keep = std.mem.take(mut b.column)
+        let q = Place { left: 0.0, levels: [], parskip: Skip { w: 0.0 } }
+        b.foot(f, n, mut q, k)
+        notes.push(std.mem.replace(mut b.column, move keep))
+    }
+    b.paginate(f, notes)
+    b.sweep()
+}
+
+/// Sets words that are not a block of the note, such as the author.
+priv fn Book.words(mut b: Book, f: Fonts, mut p: Place, s: str, m: Manner, src: Slice) {
+    if s.len() == 0 { return }
+    let (id, fresh) = b.slab(mixed_bytes(mixed(0xF00D, m.t.face.to_u64()), std.bytes.of_str(s)))
+    if fresh {
+        let r = Row.new()
+        r.text(f, m.t, std.bytes.of_str(s), 0, 0, 0)
+        r.close()
+        b.slabs[id.to_u64()].add(r, 0.0, p.width, m.side, 0.0)
+    }
+    for i in 0..b.slabs[id.to_u64()].lines.len() { b.line(mut p, id, i, p.left, m.height, m.depth, m.leading, 0, src) }
+}
+
+/// A heading hangs beside its number.
+priv fn Book.head(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block, m: Manner, label: str) {
+    if label.len() == 0 { b.text(f, n, mut p, k, m); return }
+    let (id, fresh) = b.slab(mixed_bytes(mixed(0x4EAD, sp(m.t.size).to_u64()), std.bytes.of_str(label)))
+    if fresh {
+        let slab = Slab.new()
+        let w = f.faces[m.t.face.to_u64()].run(label, m.t.face, m.t.size, 0.0, 0.0, mut slab.inks)
+        slab.lines.push(Line { ink_count: slab.inks.len().to_u32() })
+        slab.last = w + m.t.size
+        b.slabs[id.to_u64()] = slab
+    }
+    let hang = b.slabs[id.to_u64()].last
+    b.space(p.parskip)
+    b.line(mut p, id, 0, p.left, m.height, m.depth, m.leading, 0, k.src)
+    b.penalty(10_000)
+    let at = b.column.len()
+    let inner = Place { left: p.left + hang, width: p.width - hang, levels: [], parskip: Skip { w: 0.0 }, before: -1000.0 }
+    b.text(f, n, mut inner, k, m)
+    // The number and the first line share a baseline.
+    if b.column.len() > at { b.column[at] = V { kind: .Space, skip: Skip { w: 0.0 - m.height - m.depth } } }
+    p.before = m.depth
+}
+
+priv fn Book.foot(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block) {
+    let mark = "${k.number}"
+    let (id, fresh) = b.slab(mixed_bytes(0xF007, std.bytes.of_str(mark)))
+    if fresh {
+        let slab = Slab.new()
+        let w = f.faces[MARK.to_u64()].run(mark, MARK, 6.0, 0.0, 3.6, mut slab.inks)
+        for i in mut slab.inks { i.x += 16.2 - w }
+        slab.lines.push(Line { ink_count: slab.inks.len().to_u32() })
+        b.slabs[id.to_u64()] = slab
+    }
+    b.line(mut p, id, 0, 0.0, 7.7, 2.0, 11.0, 0, k.src)
+    b.space(Skip { w: 0.0 - 9.7 })
+    p.before = -1000.0
+    b.text(f, n, mut p, k, Manner { t: Type { face: NOTE, size: 9.0, math: 9.0 }, leading: 11.0, indent: 16.2, height: 6.2, depth: 2.0 })
+    // The first line is as high as LaTeX's strut, which parts one footnote from the next.
+    for j in 0..b.column.len() { if j > 1 && b.column[j].kind is .Line { b.column[j].height = 7.7; break } }
+}
+
+/// Forgets slabs nobody used, once they are many.
+priv fn Book.sweep(mut b: Book) {
+    let live: u64 = 0
+    for u in b.used { if u { live += 1 } }
+    if b.slabs.len() < 512 || b.slabs.len() < live * 3 { return }
+    let moved = [NOWHERE for _ in 0..b.slabs.len()]
+    let old = std.mem.take(mut b.slabs)
+    let i: u64 = 0
+    for s in move old {
+        if b.used[i] { moved[i] = b.slabs.len().to_u32(); b.slabs.push(move s) }
+        i += 1
+    }
+    let known: Map<u64, u32> = Map.new()
+    b.known.for_each { key, at => if moved[at.to_u64()] != NOWHERE { known.insert(key, moved[at.to_u64()]) } }
+    b.known = known
+    b.used = [true for _ in 0..b.slabs.len()]
+    for g in 0..b.pages.len() { for l in 0..b.pages[g].lines.len() { b.pages[g].lines[l].slab = moved[b.pages[g].lines[l].slab.to_u64()] } }
+}
+
+/// Cuts the column into pages at the cheapest places, as TeX's page builder does.
+priv fn Book.paginate(mut b: Book, f: Fonts, notes: [Vec<V>]) {
+    let old = std.mem.take(mut b.pages)
+    let heights: Vec<f32> = []
+    for n in notes {
+        let h: f32 = 0.0
+        for v in n { h += match v.kind { .Line => v.height + v.depth, .Space => v.skip.w, .Penalty => 0.0 } }
+        heights.push(h)
+    }
+    b.penalty(0 - 10_000)
+    let from: u64 = 0
+    while from < b.column.len() {
+        while from < b.column.len() && !(b.column[from].kind is .Line) { from += 1 }
+        if from >= b.column.len() { break }
+        let (total, stretch, shrink, depth): (f32, f32, f32, f32) = (std.num.max(11.0 - b.column[from].height, 0.0), 0.0, 0.0, 0.0)
+        let feet: f32 = 0.0
+        let (best, best_cost): (u64, i64) = (from, AWFUL)
+        let i = from
+        while i < b.column.len() {
+            let v = b.column[i]
+            let penalty: i64 = 0
+            let legal = false
+            match v.kind {
+                .Line => {}
+                .Space => { legal = i > from && b.column[i - 1].kind is .Line }
+                .Penalty => { legal = v.penalty < 10_000; penalty = v.penalty }
+            }
+            if legal {
+                let short = HEIGHT - feet - total
+                let bad = if short >= 0.0 { badness(sp(short), sp(stretch)) } else if 0.0 - short > shrink + 0.01 { AWFUL } else { badness(sp(0.0 - short), sp(shrink)) }
+                let cost = if bad == AWFUL { AWFUL } else if penalty <= 0 - 10_000 { penalty } else if bad < 10_000 { bad + penalty } else { 100_000 }
+                if cost <= best_cost && cost != AWFUL { best = i; best_cost = cost }
+                if cost == AWFUL || penalty <= 0 - 10_000 {
+                    if best_cost == AWFUL { best = i }
+                    break
+                }
+            }
+            match v.kind {
+                .Line => {
+                    total += depth + v.height
+                    depth = v.depth
+                    let l = b.slabs[v.slab.to_u64()].lines[v.line.to_u64()]
+                    for k in l.feet.to_u64()..(l.feet + l.foot_count).to_u64() {
+                        let which = b.slabs[v.slab.to_u64()].feet[k].to_u64()
+                        if which >= 1 && which <= heights.len() { feet += heights[which - 1] + if feet == 0.0 { 10.0 } else { 0.0 } }
+                    }
+                }
+                .Space => { total += depth + v.skip.w; depth = 0.0; stretch += v.skip.stretch; shrink += v.skip.shrink }
+                .Penalty => {}
+            }
+            i += 1
+        }
+        if best <= from { best = from + 1 }
+        b.page(f, from, best, notes, heights)
+        from = best
+    }
+    if b.pages.len() == 0 { b.pages.push(Page { lines: [], stamp: 0 }) }
+    let _ = old
+}
+
+priv fn Book.page(mut b: Book, f: Fonts, from: u64, to: u64, notes: [Vec<V>], heights: [f32]) {
+    let page = Page { lines: [], stamp: 0xCBF2_9CE4_8422_2325 }
+    let y = TOP + std.num.max(11.0 - b.column[from].height, 0.0)
+    let called: Vec<u64> = []
+    let (stretch, shrink, natural): (f32, f32, f32) = (0.0, 0.0, y - TOP)
+    for i in from..to {
+        let v = b.column[i]
+        if v.kind is .Line { natural += v.height + v.depth }
+        if v.kind is .Space { natural += v.skip.w; stretch += v.skip.stretch; shrink += v.skip.shrink }
+        if !(v.kind is .Line) { continue }
+        let s = v.slab.to_u64()
+        let l = b.slabs[s].lines[v.line.to_u64()]
+        for k in l.feet.to_u64()..(l.feet + l.foot_count).to_u64() { called.push(b.slabs[s].feet[k].to_u64()) }
+    }
+    let feet: f32 = 0.0
+    for c in called { if c >= 1 && c <= heights.len() { feet += heights[c - 1] + if feet == 0.0 { 10.0 } else { 0.0 } } }
+    // The page is never stretched to its foot, only squeezed when it is too full.
+    let over = natural + feet - HEIGHT
+    let squeeze: f32 = if over > 0.0 && shrink > 0.0 { std.num.min(over / shrink, 1.0) } else { 0.0 }
+    for i in from..to {
+        let v = b.column[i]
+        match v.kind {
+            .Line => {
+                y += v.height
+                page.lines.push(Placed { slab: v.slab, line: v.line, x: v.x, y, height: v.height, depth: v.depth, link: v.link, src: v.src })
+                y += v.depth
+            }
+            .Space => { y += v.skip.w - v.skip.shrink * squeeze }
+            .Penalty => {}
+        }
+    }
+    let q = Place { levels: [] }
+    let keep = b.column.len()
+    if feet > 0.0 {
+        let at = TOP + HEIGHT - feet + 10.0
+        b.rule(mut q, 0.0, WIDTH * 0.4, 0.4, Slice {})
+        let r = b.column[keep]
+        page.lines.push(Placed { slab: r.slab, line: 0, x: 0.0, y: at - 2.6, height: 0.4, depth: 0.0, link: 0, src: Slice {} })
+        for c in called {
+            if c < 1 || c > notes.len() { continue }
+            for v in notes[c - 1] {
+                match v.kind {
+                    .Line => {
+                        at += v.height
+                        page.lines.push(Placed { slab: v.slab, line: v.line, x: v.x, y: at, height: v.height, depth: v.depth, link: v.link, src: v.src })
+                        at += v.depth
+                    }
+                    .Space => { at += v.skip.w }
+                    .Penalty => {}
+                }
+            }
+        }
+    }
+    // The page's number, thirty points below the text.
+    b.words(f, mut q, "${b.pages.len() + 1}", Manner { side: .Middle }, Slice {})
+    let number = b.column[b.column.len() - 1]
+    page.lines.push(Placed { slab: number.slab, line: 0, x: 0.0, y: TOP + HEIGHT + 30.0, height: 7.0, depth: 0.0, link: 0, src: Slice {} })
+    b.column.items.truncate(keep)
+    for l in page.lines { page.stamp = mixed(mixed(mixed(page.stamp, l.slab.to_u64() | (l.line.to_u64() << 32)), sp(l.x).to_u64()), sp(l.y).to_u64()) }
+    b.pages.push(move page)
+}

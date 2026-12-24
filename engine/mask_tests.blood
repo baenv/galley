@@ -1,0 +1,39 @@
+namespace galley
+
+priv fn finds(s: str) -> str {
+    let m = mask(std.bytes.of_str(s))
+    let out = ""
+    assert m.text.len() == s.len()
+    for f in m.finds {
+        out.push(match f.kind { .Math => "m", .Display => "d", .Wiki => "w", .Foot => "f" })
+        out.push("(${s[f.a..f.b]})")
+    }
+    out
+}
+
+test "math, links and footnotes are found" {
+    assert finds(r"Let $x^2$ and $$a|b$$ see [[On Light|light]] now[^1].") == "m(x^2)d(a|b)w(On Light|light)f(1)"
+    assert finds(r"\(a\) \[b\]") == "m(a)d(b)"
+    assert finds("$$$$\na\n$$$$") == "d(\na\n)"
+}
+
+test "money, code and escapes are left alone" {
+    assert finds(r"It cost $5 and then $6.") == ""
+    assert finds(r"`$x$` ``a ` $y$`` \$z\$ and $a$") == "m(a)"
+    assert finds("```\n$$x$$\n[[a]]\n```\n$$b$$") == "m(b)"
+    assert finds("```\n$$x$$") == ""
+    assert finds("$$a\n\nb$$") == ""
+}
+
+test "front matter and footnote texts leave the body" {
+    let s = "---\ntitle: \"On Light\"\nauthor: A. B.\n---\nBody[^n].\n\n[^n]: The $$x$$ text\ngoes on.\n\nEnd"
+    let m = mask(std.bytes.of_str(s))
+    assert s[m.title.from..m.title.to] == "On Light"
+    assert s[m.author.from..m.author.to] == "A. B."
+    assert m.notes.len() == 1
+    let n = m.notes[0]
+    assert s[n.name.from..n.name.to] == "n"
+    assert s[n.text.from..n.text.to] == "The $$x$$ text\ngoes on."
+    let body = m.text.to_str()?
+    assert !body.contains("title") && !body.contains("goes") && body.contains("End")
+}

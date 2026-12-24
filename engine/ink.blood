@@ -1,0 +1,54 @@
+/// What ends up on paper. All places are in TeX points; y runs up from a line's baseline.
+namespace galley
+
+/// A glyph. For the SYSTEM face `glyph` is a code point.
+@derive(Copy)
+pub struct Ink { glyph: u32, face: u8, tone: u8 = 0, size: f32, x: f32, y: f32 = 0.0 }
+
+/// A filled box, from its lower left corner.
+@derive(Copy)
+pub struct Bar { x: f32, y: f32, w: f32, h: f32, tone: u8 = 0 }
+
+/// A place that leads somewhere: a link of the note, counted from the first link of its block.
+@derive(Copy)
+pub struct Zone { x: f32, y: f32, w: f32, h: f32, link: u32 }
+
+/// An image, by its piece's place within the block.
+@derive(Copy)
+pub struct Picture { x: f32, y: f32, w: f32, h: f32, from: u32, to: u32 }
+
+/// Tones, which the app gives their colours.
+pub const BLACK: u8 = 0
+pub const WEB: u8 = 1
+pub const LINKED: u8 = 2
+pub const AUTO: u8 = 3
+pub const MISSING: u8 = 4
+pub const WRONG: u8 = 5
+
+/// One line of set type: what is on it, and how far it reaches above and below its baseline.
+@derive(Copy)
+pub struct Line {
+    height: f32 = 0.0, depth: f32 = 0.0
+    inks: u32 = 0, ink_count: u32 = 0
+    bars: u32 = 0, bar_count: u32 = 0
+    zones: u32 = 0, zone_count: u32 = 0
+    /// Footnotes this line calls for.
+    feet: u32 = 0, foot_count: u32 = 0
+    hyphen: bool = false
+}
+
+/// Set lines, with the pools they draw from.
+pub struct Slab {
+    lines: Vec<Line>, inks: Vec<Ink>, bars: Vec<Bar>, zones: Vec<Zone>, feet: Vec<u32>, pictures: Vec<Picture>
+    /// How far the last line reaches, which decides the space above a formula that follows.
+    last: f32 = 0.0
+}
+
+pub fn Slab.new() -> Slab { Slab { lines: [], inks: [], bars: [], zones: [], feet: [], pictures: [] } }
+
+/// TeX's unit: 65536 to a point. Line breaking counts in it so that it decides as TeX does.
+@inline
+pub fn sp(pt: f32) -> i64 { let v = pt.to_f64() * 65536.0; (if v < 0.0 { v - 0.5 } else { v + 0.5 }).to_i64() }
+
+@inline
+pub fn pt(v: i64) -> f32 { (v.to_f64() / 65536.0).to_f32() }
