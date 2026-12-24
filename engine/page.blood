@@ -28,6 +28,8 @@ priv struct V {
     slab: u32 = 0, line: u32 = 0, x: f32 = 0.0
     link: u32 = 0
     src: Slice = Slice {}
+    /// The head of a taller box, such as a table: it starts at the very top of a page.
+    tall: bool = false
 }
 
 /// A line on its page. `y` is its baseline, from the page's top.
@@ -88,6 +90,14 @@ priv fn Place.around(p: Place) -> Skip {
     Skip { w: s.w + 3.0, stretch: s.stretch + 1.0, shrink: s.shrink + 1.0 }
 }
 
+/// The space around what LaTeX centres: it takes the measure of the list it stands in, not of one more.
+priv fn Place.about(p: Place) -> Skip {
+    let s = topsep(p.depth)
+    if p.after_text { return s }
+    let more: f32 = if p.depth >= 3 { 1.0 } else { 3.0 }
+    Skip { w: s.w + more, stretch: s.stretch + 1.0, shrink: s.shrink + 1.0 }
+}
+
 priv fn Skip.and(a: Skip, b: Skip) -> Skip { Skip { w: a.w + b.w, stretch: a.stretch + b.stretch, shrink: a.shrink + b.shrink } }
 
 priv fn topsep(depth: u64) -> Skip { if depth <= 1 { Skip { w: 9.0, stretch: 3.0, shrink: 5.0 } } else if depth == 2 { Skip { w: 4.5, stretch: 2.0, shrink: 1.0 } } else { Skip { w: 2.0, stretch: 1.0, shrink: 1.0 } } }
@@ -96,6 +106,19 @@ priv fn itemsep(depth: u64) -> Skip { if depth <= 1 { parsep(1) } else { Skip { 
 priv fn margin(depth: u64) -> f32 { EM * match depth { 0 | 1 => 2.5, 2 => 2.2, 3 => 1.87, 4 => 1.7, _ => 1.0 } }
 
 priv fn Book.penalty(mut b: Book, p: i64) { b.column.push(V { kind: .Penalty, penalty: p }) }
+
+/// LaTeX's \addpenalty: a penalty goes before the space that stands last, so that this space can still
+/// be made one with the next.
+priv fn Book.yields(mut b: Book, p: i64) {
+    let n = b.column.len()
+    if n > 0 && b.column[n - 1].kind is .Space {
+        let s = b.column[n - 1].skip
+        b.column[n - 1] = V { kind: .Penalty, penalty: p }
+        b.space(s)
+        return
+    }
+    b.penalty(p)
+}
 priv fn Book.space(mut b: Book, s: Skip) { b.column.push(V { kind: .Space, skip: s }) }
 
 /// LaTeX's \addvspace: two spaces in a row become the larger one.
@@ -112,7 +135,7 @@ priv fn Book.widen(mut b: Book, s: Skip) {
 priv fn Book.line(mut b: Book, mut p: Place, slab: u32, line: u64, x: f32, height: f32, depth: f32, leading: f32, link: u32, src: Slice) {
     if p.before > -999.0 {
         let gap = leading - p.before - height
-        b.space(Skip { w: if gap < 0.0 { 1.0 } else { gap } })
+        b.space(Skip { w: if gap < -0.001 { 1.0 } else { gap } })
     }
     b.column.push(V { kind: .Line, height, depth, slab, line: line.to_u32(), x, link, src })
     p.before = depth
@@ -233,6 +256,7 @@ priv fn Book.text(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block, m: Man
             // A block with a mistake is read again each time, so that the mistake is told each time.
             if b.problems.len() > before { let _ = b.known.remove(key) }
             b.slabs[id.to_u64()].add(r, 0.0, p.width, m.side, 3.0 * m.t.size)
+            b.slabs[id.to_u64()].sink(f)
             for q in mut b.slabs[id.to_u64()].pictures {
                 let piece = n.pieces[from + q.to.to_u64()]
                 q.from = piece.from.to_u32()
@@ -246,13 +270,13 @@ priv fn Book.text(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block, m: Man
             let height = std.num.max(l.height, m.height)
             if p.label is .Some(tag) {
                 p.label = .None
-                b.label(f, mut p, tag.0, tag.1, height, m.depth, k.src)
-                b.line(mut p, id, i, p.left, height, std.num.max(l.depth, m.depth), 0.0, base, k.src)
+                b.label(f, mut p, tag.0, tag.1, height, l.depth, k.src)
+                b.line(mut p, id, i, p.left, height, l.depth, 0.0, base, k.src)
                 // The label and the line share a baseline.
                 let c = b.column.len()
-                b.column[c - 2] = V { kind: .Space, skip: Skip { w: 0.0 - height - m.depth } }
+                b.column[c - 2] = V { kind: .Space, skip: Skip { w: 0.0 - height - l.depth } }
             }
-            else { b.line(mut p, id, i, p.left, height, std.num.max(l.depth, m.depth), m.leading, base, k.src) }
+            else { b.line(mut p, id, i, p.left, height, l.depth, m.leading, base, k.src) }
             if i + 1 < lines {
                 let hold = m.inner
                 if i == 0 { hold += m.club }
@@ -264,6 +288,17 @@ priv fn Book.text(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block, m: Man
         p.last_width = b.slabs[id.to_u64()].last
         started = true
         from = to
+    }
+}
+
+/// Gives every line the depth of its lowest letter; a line without a "g" or a "y" stands closer to a box below it.
+priv fn Slab.sink(mut s: Slab, f: Fonts) {
+    for l in mut s.lines {
+        for k in l.inks.to_u64()..(l.inks + l.ink_count).to_u64() {
+            let i = s.inks[k]
+            if i.face == MATH || i.face == SYSTEM { continue }
+            l.depth = std.num.max(l.depth, 0.0 - i.y - f.faces[i.face.to_u64()].low[i.glyph.to_u64()] * i.size)
+        }
     }
 }
 
@@ -293,7 +328,15 @@ priv fn Book.display(mut b: Book, f: Fonts, n: Note, mut p: Place, piece: Piece,
         b.slabs[id.to_u64()] = slab
     }
     let x = b.slabs[id.to_u64()].last
-    if !started { p.last_width = p.width * 0.6 }
+    // With no text before it, a display hangs from an empty line, which is as wide as the indent.
+    if !started && p.label.is_some() { b.lone_label(f, mut p, src); p.last_width = 0.0 }
+    else if !started && p.after_head { b.space(p.parskip); p.last_width = 0.0 - 1000.0 }
+    else if !started && !p.after_text {
+        b.space(p.parskip)
+        if p.before > -999.0 { b.space(Skip { w: LEADING - std.num.max(p.before, 0.0) }) }
+        p.before = 0.0
+        p.last_width = if p.depth == 0 { 17.0 } else { 0.0 }
+    }
     let short = p.last_width + 2.0 * EM <= x
     b.penalty(10_000)
     b.space(if short { Skip { w: 0.0, stretch: 3.0 } } else { Skip { w: 11.0, stretch: 3.0, shrink: 6.0 } })
@@ -303,7 +346,8 @@ priv fn Book.display(mut b: Book, f: Fonts, n: Note, mut p: Place, piece: Piece,
     }
     b.penalty(0)
     b.space(if short { Skip { w: 6.5, stretch: 3.5, shrink: 3.0 } } else { Skip { w: 11.0, stretch: 3.0, shrink: 6.0 } })
-    p.last_width = p.width
+    // A display right after this one finds no text before it, and stands close.
+    p.last_width = 0.0 - 1000.0
 }
 
 pub fn roman(n: u64, upper: bool) -> str {
@@ -372,7 +416,7 @@ priv fn Book.rule(mut b: Book, mut p: Place, x: f32, w: f32, thick: f32, src: Sl
 priv fn Book.code(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block) {
     b.lone_label(f, mut p, k.src)
     let around = p.around()
-    b.penalty(if p.after_head { 10_000 } else { 0 - 51 })
+    b.yields(if p.after_head { 10_000 } else { 0 - 51 })
     b.widen(around.and(p.parskip))
     let size: f32 = 10.0
     let fit = (p.width / (size * 0.525) + 0.01).to_u64()
@@ -409,13 +453,13 @@ priv fn Book.code(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block) {
                 b.slabs[id.to_u64()] = slab
             }
             if rows > 0 { b.penalty(0) }
-            b.line(mut p, id, 0, p.left, 6.1, 2.2, 12.0, 0, k.src)
+            b.line(mut p, id, 0, p.left, 8.4, 3.6, 12.0, 0, k.src)
             rows += 1
             from = to
             if from >= row.len() { break }
         }
     }
-    b.penalty(0 - 51)
+    b.yields(0 - 51)
     b.widen(around)
 }
 
@@ -462,10 +506,13 @@ priv fn Book.table(mut b: Book, f: Fonts, n: Note, mut p: Place, at: u64) {
     for i in 0..widths.len() { total += widths[i]; if widths[i] < natural[i] - 0.01 { wraps = true } }
     let x = p.left + (p.width - total) / 2.0
     let hold: i64 = if t.count / t.level > 20 { 0 } else { 10_000 }
-    let around = p.around()
-    b.penalty(if p.after_head { 10_000 } else { 0 - 51 })
+    let around = p.about()
+    b.yields(if p.after_head { 10_000 } else { 0 - 51 })
     b.widen(around.and(p.parskip))
+    // A table is one tall box to LaTeX, which keeps a point away from the lines beside it.
+    if p.before > -999.0 { b.space(Skip { w: 1.0 }) }
     b.rule(mut p, x, total, 0.876, t.src)
+    b.column[b.column.len() - 1].tall = true
     b.penalty(10_000)
     b.space(Skip { w: 3.064 })
     for row in 0..t.count / t.level {
@@ -533,8 +580,8 @@ priv fn Book.table(mut b: Book, f: Fonts, n: Note, mut p: Place, at: u64) {
     }
     b.space(Skip { w: 1.886 })
     b.rule(mut p, x, total, 0.876, t.src)
-    p.before = 0.0
-    b.penalty(0 - 51)
+    p.before = 100.0
+    b.yields(0 - 51)
     b.widen(around)
 }
 
@@ -548,7 +595,6 @@ pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
     let numbers: [u64; 3] = [0; 3]
     let large = Manner { t: Type { face: LARGE, size: 12.0, math: 12.0 }, leading: 14.0, side: .Middle, height: 9.8, depth: 4.2, inner: 10_000 }
     let i: u64 = 0
-    let told = false
     // A title from the front matter stands where the first heading would.
     let titled = n.title.len() > 0 || n.author.len() > 0 || n.date.len() > 0
     if titled {
@@ -570,19 +616,18 @@ pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
             b.space(Skip { w: 9.0, stretch: 3.0, shrink: 5.0 })
         }
         b.space(Skip { w: 1.5 * EM })
-        told = true
     }
     while i < n.blocks.len() {
         let k = n.blocks[i]
         match k.kind {
-            .Title => { p.after_head = !(n.author.len() > 0 || n.date.len() > 0) && told }
+            .Title => {}
             .Head => {
                 b.lone_label(f, mut p, k.src)
                 let size = Manner { t: Type { face: HEAD, size: 14.4, math: 14.4 }, leading: 18.0, inner: 10_000, club: 0, height: 9.9, depth: 2.8 }
                 if k.level == 2 { size.t = Type { face: HEAD, size: 12.0, math: 12.0 }; size.leading = 14.0; size.height = 8.3; size.depth = 2.4 }
                 if k.level > 2 { size.t = Type { face: BOLD }; size.leading = LEADING; size.height = 7.6; size.depth = 2.2 }
                 if !p.after_head {
-                    b.penalty(0 - 300)
+                    b.yields(0 - 300)
                     b.widen(if k.level == 1 { Skip { w: 3.5 * EX, stretch: EX, shrink: 0.2 * EX } } else { Skip { w: 3.25 * EX, stretch: EX, shrink: 0.2 * EX } })
                 }
                 let label = ""
@@ -607,13 +652,13 @@ pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
             .Code => { b.code(f, n, mut p, k); p.after_head = false }
             .Rule => {
                 b.lone_label(f, mut p, k.src)
-                let around = p.around()
-                b.penalty(0 - 51)
+                let around = p.about()
+                b.yields(0 - 51)
                 b.widen(around.and(p.parskip))
                 b.space(Skip { w: LEADING - 0.4 - std.num.max(p.before, 0.0) })
                 b.rule(mut p, p.left + p.width / 4.0, p.width / 2.0, 0.4, k.src)
                 p.before = 0.0
-                b.penalty(0 - 51)
+                b.yields(0 - 51)
                 b.widen(around)
                 p.after_head = false
             }
@@ -627,7 +672,7 @@ pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
                 p.depth += 1
                 if p.after_head { b.penalty(10_000) }
                 else {
-                    b.penalty(0 - 51)
+                    b.yields(0 - 51)
                     b.widen(gap.and(p.parskip))
                 }
                 p.levels.push(Level { quote, ordered: k.level == 1, number: k.number, tight: k.tight, bullets, numbers: numbered, left: p.left, width: p.width, parskip: p.parskip, topsep: gap })
@@ -641,7 +686,7 @@ pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
                 let d = p.levels.len() - 1
                 let v = p.levels[d]
                 if v.items > 0 {
-                    b.penalty(0 - 51)
+                    b.yields(0 - 51)
                     b.widen(if v.tight { Skip { w: 0.0 } } else { itemsep(p.depth) })
                 }
                 else { b.space(Skip { w: 0.0 - p.parskip.w, stretch: 0.0 - p.parskip.stretch, shrink: 0.0 - p.parskip.shrink }) }
@@ -655,7 +700,7 @@ pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
                 p.width = v.width
                 p.parskip = v.parskip
                 p.depth -= 1
-                b.penalty(0 - 51)
+                b.yields(0 - 51)
                 b.widen(v.topsep)
                 p.after_head = false
             }
@@ -714,7 +759,7 @@ priv fn Book.head(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block, m: Man
     b.text(f, n, mut inner, k, m)
     // The number and the first line share a baseline.
     if b.column.len() > at { b.column[at] = V { kind: .Space, skip: Skip { w: 0.0 - m.height - m.depth } } }
-    p.before = m.depth
+    p.before = inner.before
 }
 
 priv fn Book.foot(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block) {
@@ -754,6 +799,9 @@ priv fn Book.sweep(mut b: Book) {
     for g in 0..b.pages.len() { for l in 0..b.pages[g].lines.len() { b.pages[g].lines[l].slab = moved[b.pages[g].lines[l].slab.to_u64()] } }
 }
 
+/// The space above a page's first line, whose baseline stands eleven points down unless it is taller.
+priv fn Book.lead(b: Book, at: u64) -> f32 { if b.column[at].tall { 0.0 } else { std.num.max(11.0 - b.column[at].height, 0.0) } }
+
 /// Cuts the column into pages at the cheapest places, as TeX's page builder does.
 priv fn Book.paginate(mut b: Book, f: Fonts, notes: [Vec<V>]) {
     let old = std.mem.take(mut b.pages)
@@ -768,7 +816,7 @@ priv fn Book.paginate(mut b: Book, f: Fonts, notes: [Vec<V>]) {
     while from < b.column.len() {
         while from < b.column.len() && !(b.column[from].kind is .Line) { from += 1 }
         if from >= b.column.len() { break }
-        let (total, stretch, shrink, depth): (f32, f32, f32, f32) = (std.num.max(11.0 - b.column[from].height, 0.0), 0.0, 0.0, 0.0)
+        let (total, stretch, shrink, depth): (f32, f32, f32, f32) = (b.lead(from), 0.0, 0.0, 0.0)
         let feet: f32 = 0.0
         let (best, best_cost): (u64, i64) = (from, AWFUL)
         let i = from
@@ -816,7 +864,7 @@ priv fn Book.paginate(mut b: Book, f: Fonts, notes: [Vec<V>]) {
 
 priv fn Book.page(mut b: Book, f: Fonts, from: u64, to: u64, notes: [Vec<V>], heights: [f32]) {
     let page = Page { lines: [], stamp: 0xCBF2_9CE4_8422_2325 }
-    let y = TOP + std.num.max(11.0 - b.column[from].height, 0.0)
+    let y = TOP + b.lead(from)
     let called: Vec<u64> = []
     let (stretch, shrink, natural): (f32, f32, f32) = (0.0, 0.0, y - TOP)
     for i in from..to {

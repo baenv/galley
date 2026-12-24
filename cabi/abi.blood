@@ -1,1 +1,110 @@
+/// Two handles: a desk, which sets the open note and belongs to the main thread, and a shelf, which knows all
+/// notes and belongs to a thread of its own. Longer answers are left in the handle; `*_take` copies them out.
 namespace galley.cabi
+
+/// What the app has of all notes, and the last answer.
+priv struct Stand { shelf: galley.Shelf, out: std.bytes.Bytes }
+
+@derive(std.Json)
+priv struct Title { id: u32, title: str, spoken: bool }
+
+priv fn words(t: [u8]) -> str { std.text.from_utf8_lossy(t) }
+
+@export("galley_desk")
+pub fn c_desk() -> u64 { std.hot.box_new(galley.Desk.new()) }
+
+@export("galley_desk_load")
+pub fn c_load(h: u64, what: u64, file: [u8]) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => if d.load(what, file) { 1 } else { 0 } } }
+
+@export("galley_desk_ready")
+pub fn c_ready(h: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => if d.ready() { 1 } else { 0 } } }
+
+@export("galley_desk_image")
+pub fn c_image(h: u64, name: [u8], w: f32, hi: f32) { std.hot.with_box_mut<galley.Desk, ()>(h) { mut d => d.image(words(name), w, hi) } }
+
+@export("galley_desk_know")
+pub fn c_know(h: u64, titles: [u8]) { std.hot.with_box_mut<galley.Desk, ()>(h) { mut d => d.know(words(titles)) } }
+
+@export("galley_desk_set")
+pub fn c_set(h: u64, id: u32, source: [u8]) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => d.set(id, source) } }
+
+@export("galley_desk_stamp")
+pub fn c_stamp(h: u64, page: u64) -> u64 { std.hot.with_box<galley.Desk, u64>(h) { d => if page < d.book.pages.len() { d.book.pages[page].stamp } else { 0 } } }
+
+@export("galley_desk_page")
+pub fn c_page(h: u64, page: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => d.page(page); d.out.len() } }
+
+@export("galley_desk_latex")
+pub fn c_latex(h: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => d.latex(); d.out.len() } }
+
+@export("galley_desk_facts")
+pub fn c_facts(h: u64) -> u64 { std.hot.with_box_mut<galley.Desk, u64>(h) { mut d => let f = d.facts(); d.tell(f); d.out.len() } }
+
+/// Shapes a text by a plan. Answers 0, and leaves nothing, when a word would change.
+@export("galley_desk_shape")
+pub fn c_shape(h: u64, source: [u8], plan: [u8]) -> u64 {
+    std.hot.with_box_mut<galley.Desk, u64>(h) { mut d =>
+        d.out.clear()
+        if galley.shaped(words(source), words(plan)) is .Some(t) { d.out.push_str(t) }
+        d.out.len()
+    }
+}
+
+@export("galley_desk_take")
+pub fn c_desk_take(h: u64, mut out: [u8]) -> u64 {
+    std.hot.with_box<galley.Desk, u64>(h) { d =>
+        let n = std.num.min(out.len(), d.out.len())
+        for i in 0..n { out[i] = d.out.view_of()[i] }
+        n
+    }
+}
+
+@export("galley_shelf")
+pub fn c_shelf() -> u64 { std.hot.box_new(Stand { shelf: galley.Shelf.new(), out: std.bytes.Bytes.new() }) }
+
+@export("galley_shelf_put")
+pub fn c_put(h: u64, id: u32, title: [u8], source: [u8]) { std.hot.with_box_mut<Stand, ()>(h) { mut s => s.shelf.put(id, words(title), source) } }
+
+@export("galley_shelf_drop")
+pub fn c_drop(h: u64, id: u32) { std.hot.with_box_mut<Stand, ()>(h) { mut s => s.shelf.drop(id) } }
+
+@export("galley_shelf_titles")
+pub fn c_titles(h: u64) -> u64 {
+    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
+        s.shelf.settle()
+        let list: Vec<Title> = []
+        for d in s.shelf.docs { list.push(Title { id: d.id, title: d.title.clone(), spoken: s.shelf.speaks(d.title) }) }
+        s.out.clear()
+        s.out.push_str(std.json.encode(list))
+        s.out.len()
+    }
+}
+
+@export("galley_shelf_search")
+pub fn c_search(h: u64, query: [u8], most: u64) -> u64 {
+    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
+        let hits = s.shelf.search(words(query), most)
+        s.out.clear()
+        s.out.push_str(std.json.encode(hits))
+        s.out.len()
+    }
+}
+
+@export("galley_shelf_kin")
+pub fn c_kin(h: u64, id: u32) -> u64 {
+    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
+        let k = s.shelf.kin(id)
+        s.out.clear()
+        s.out.push_str(std.json.encode(k))
+        s.out.len()
+    }
+}
+
+@export("galley_shelf_take")
+pub fn c_shelf_take(h: u64, mut out: [u8]) -> u64 {
+    std.hot.with_box<Stand, u64>(h) { s =>
+        let n = std.num.min(out.len(), s.out.len())
+        for i in 0..n { out[i] = s.out.view_of()[i] }
+        n
+    }
+}

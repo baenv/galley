@@ -1,0 +1,116 @@
+/// The open note and all it takes to set it. The app holds one of these.
+namespace galley
+
+pub struct Desk {
+    priv faces: Vec<Face>, priv math: Option<math.tex.MathFont>, priv patterns: std.bytes.Bytes, priv exceptions: std.bytes.Bytes
+    /// One set of fonts, once it is ready.
+    priv fonts: Vec<Fonts>
+    names: Names
+    note: Note
+    book: Book
+    out: std.bytes.Bytes
+}
+
+/// What a file handed to `Desk.load` is: a face's pack under the face's number, or one of these.
+pub const FORMULAS: u64 = 100
+pub const PATTERNS: u64 = 101
+pub const EXCEPTIONS: u64 = 102
+
+@derive(std.Json)
+pub struct Heading { text: str, level: u64, from: u64 }
+
+/// A link in the note, in the order the sheets number them. `id` is 0 when no note has the name.
+@derive(std.Json)
+pub struct Leads { kind: str, to: str, id: u32 }
+
+@derive(std.Json)
+pub struct Trouble { from: u64, to: u64, text: str }
+
+/// All the app shows about the open note besides its pages.
+@derive(std.Json)
+pub struct Facts { title: str, pages: u64, words: u64, fresh: u64, outline: Vec<Heading>, links: Vec<Leads>, troubles: Vec<Trouble>, images: Vec<str> }
+
+pub fn Desk.new() -> Desk {
+    let blank: Vec<Face> = []
+    for _ in 0..FACES { blank.push(Face.blank()) }
+    Desk { faces: blank, math: .None, patterns: std.bytes.Bytes.new(), exceptions: std.bytes.Bytes.new(), fonts: [], names: Names.none(), note: Note.read(b"", Names.none(), 0), book: Book.new(), out: std.bytes.Bytes.new() }
+}
+
+/// Takes in one font file; false when it cannot be read.
+pub fn Desk.load(mut d: Desk, what: u64, file: [u8]) -> bool {
+    if what < FACES {
+        match try Face.read(file) { .Ok(f) => { d.faces[what] = f; return true }, .Err(_) => return false }
+    }
+    if what == FORMULAS {
+        match try math.tex.parse_font(file) { .Ok(f) => { d.math = .Some(f); return true }, .Err(_) => return false }
+    }
+    if what == PATTERNS { d.patterns.clear(); d.patterns.push_bytes(file); return true }
+    if what == EXCEPTIONS { d.exceptions.clear(); d.exceptions.push_bytes(file); return true }
+    false
+}
+
+/// Puts the loaded files to use. False while one is missing.
+pub fn Desk.ready(mut d: Desk) -> bool {
+    if d.patterns.len() == 0 { return false }
+    let .Some(font) = d.math else { return false }
+    let m = MathFace.new(font.clone(), d.faces[MATH.to_u64()].clone(), d.faces[ROMAN.to_u64()].clone())
+    d.fonts = [Fonts { faces: d.faces.clone(), math: m, hyphens: Hyphens.read(d.patterns.view_of(), d.exceptions.view_of()), sizes: Map.new() }]
+    true
+}
+
+/// The size of a picture in points, under the name the note calls it by.
+pub fn Desk.image(mut d: Desk, name: str, w: f32, h: f32) {
+    for f in mut d.fonts { f.sizes.insert(name.clone(), (w, h)) }
+}
+
+/// The titles of all notes, one to a line: "id, tab, 1 when it may be looked for in plain text, tab, title".
+pub fn Desk.know(mut d: Desk, list: str) {
+    let titles: Vec<str> = []
+    let ids: Vec<u32> = []
+    let spoken: Vec<bool> = []
+    let t = std.bytes.of_str(list)
+    let at: u64 = 0
+    while at < t.len() {
+        let end = line_end(t, at)
+        let id: u32 = 0
+        while at < end && t[at] >= '0' && t[at] <= '9' { id = id * 10 + (t[at] - '0').to_u32(); at += 1 }
+        if at + 3 < end { ids.push(id); spoken.push(t[at + 1] == '1'); titles.push(slice_str(t, Slice { from: at + 3, to: end })) }
+        at = end + 1
+    }
+    d.names = Names.build(titles, ids, spoken)
+}
+
+/// Reads and sets a note; answers how many pages it has.
+pub fn Desk.set(mut d: Desk, id: u32, source: [u8]) -> u64 {
+    d.note = Note.read(source, d.names, id)
+    for f in d.fonts { d.book.set(f, d.note) }
+    d.book.pages.len()
+}
+
+pub fn Desk.page(mut d: Desk, page: u64) { d.book.sheet(d.note, page, mut d.out) }
+
+pub fn Desk.latex(mut d: Desk) {
+    d.out.clear()
+    for f in d.fonts { d.out.push_str(d.note.latex(f)) }
+}
+
+pub fn Desk.facts(d: Desk) -> Facts {
+    let n = d.note
+    let out = Facts { title: n.title.clone(), pages: d.book.pages.len(), words: 0, fresh: d.book.fresh, outline: [], links: [], troubles: [], images: [] }
+    for b in n.blocks {
+        if b.kind is .Table { continue }
+        let t = n.words(b)
+        let inside = false
+        for c in std.bytes.of_str(t) { if is_gap(c) { inside = false } else { if !inside { out.words += 1 }; inside = true } }
+        if b.kind is .Head { out.outline.push(Heading { text: t, level: b.level, from: b.src.from }) }
+    }
+    for l in n.links {
+        out.links.push(Leads { kind: match l.kind { .Web => "web", .Written => "written", .Found => "found" }, to: slice_str(n.text.view_of(), Slice { from: l.from, to: l.to }), id: l.id ?? 0 })
+    }
+    for p in d.book.problems { out.troubles.push(Trouble { from: p.from, to: p.to, text: p.text.clone() }) }
+    for p in n.pieces { if p.op is .Image { out.images.push(slice_str(n.text.view_of(), Slice { from: p.from, to: p.to })) } }
+    out
+}
+
+/// Leaves a value as JSON for the app to fetch.
+pub fn Desk.tell<T: std.Json>(mut d: Desk, v: T) { d.out.clear(); d.out.push_str(std.json.encode(v)) }

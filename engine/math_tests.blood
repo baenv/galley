@@ -1,7 +1,7 @@
 namespace galley
 
 priv fn test_math() -> MathFace needs { std.sys.Fs } fails { std.sys.IoError, BadPack, math.tex.FontError } {
-    MathFace { font: math.tex.parse_font(std.sys.Fs.read("fonts/latinmodern-math.otf")?)?, edges: test_face("latinmodern-math")?, words: test_face("lmroman10-regular")? }
+    MathFace.new(math.tex.parse_font(std.sys.Fs.read("fonts/latinmodern-math.otf")?)?, test_face("latinmodern-math")?, test_face("lmroman10-regular")?)
 }
 
 test "formulas are set" {

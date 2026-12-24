@@ -1,0 +1,168 @@
+/// Formatting that only adds. The model never writes text: it names what each line is, this puts the marks
+/// around the person's own lines, and `only_adds` checks the result against what was there.
+namespace galley
+
+/// What a line of a plan can say. "more" goes on from the line above.
+priv fn kind_of(word: str) -> u8 {
+    match word {
+        "title" => 'T', "heading" => 'H', "subheading" => 'S', "bullet" => 'B', "number" => 'N', "quote" => 'Q', "code" => 'C', "more" => 'M', _ => 'P',
+    }
+}
+
+/// Whether a line already opens with a mark of Markdown: such a line stays as it is.
+priv fn is_marked(t: [u8]) -> bool {
+    if t.len() == 0 { return false }
+    let c = t[0]
+    if c == '#' || c == '>' || c == '|' || c == '$' || starts(t, 0, b"```") || starts(t, 0, b"~~~") || starts(t, 0, b"---") || starts(t, 0, b"\\[") { return true }
+    if (c == '-' || c == '*' || c == '+') && t.len() > 1 && t[1] == ' ' { return true }
+    if starts(t, 0, b"\xE2\x80\xA2") { return true }
+    let k: u64 = 0
+    while k < t.len() && t[k] >= '0' && t[k] <= '9' { k += 1 }
+    k > 0 && k + 1 < t.len() && (t[k] == '.' || t[k] == ')') && t[k + 1] == ' '
+}
+
+/// Puts marks around a text's lines. The plan has one word for each line that is not empty, then, after an
+/// empty line, one phrase to a line that should be bold.
+pub fn shape(source: str, plan: str) -> str {
+    let s = std.bytes.of_str(source)
+    let p = std.bytes.of_str(plan)
+    let kinds: Vec<u8> = []
+    let bold: Vec<Slice> = []
+    let at: u64 = 0
+    let second = false
+    while at < p.len() {
+        let end = line_end(p, at)
+        let t = trim(p, at, end)
+        if t.to == t.from { second = true }
+        else if second { bold.push(t) }
+        else { kinds.push(kind_of(slice_str(p, t))) }
+        at = end + 1
+    }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 256)
+    let last: u8 = 0
+    let gap = true
+    let count: u64 = 0
+    let line: u64 = 0
+    at = 0
+    while at < s.len() {
+        let end = line_end(s, at)
+        let t = trim(s, at, end)
+        if t.to == t.from { gap = true; at = end + 1; continue }
+        let kind: u8 = if line < kinds.len() { kinds[line] } else { 'P' }
+        line += 1
+        let body = s[t.from..t.to]
+        let marked = is_marked(body)
+        if marked && kind != 'C' && kind != 'M' { kind = 'K' }
+        if kind == 'M' && (last == 0 || gap || last == 'C' || last == 'T' || last == 'H' || last == 'S') { kind = 'P' }
+        if last == 'C' && kind != 'C' { out.push_str("```\n") }
+        // Lines of one list, one quote or one block of code stay together; all else gets an empty line.
+        let together = kind == last && !gap && (kind == 'B' || kind == 'N' || kind == 'Q' || kind == 'C' || kind == 'K') || kind == 'M'
+        if last != 0 && !together { out.push_byte('\n') }
+        if kind == 'C' && last != 'C' { out.push_str("```\n") }
+        if kind != 'N' && kind != 'M' { count = 0 }
+        match kind {
+            'T' => out.push_str("# "),
+            'H' => out.push_str("## "),
+            'S' => out.push_str("### "),
+            'B' => { out.push_bytes(s[at..t.from]); out.push_str("- ") }
+            'N' => { count += 1; out.push_str("$count. ") }
+            'Q' => out.push_str("> "),
+            'C' | 'K' => out.push_bytes(s[at..t.from]),
+            'M' => if last == 'Q' { out.push_str("> ") } else if last == 'B' || last == 'N' { out.push_str("  ") },
+            _ => {}
+        }
+        if kind == 'P' || kind == 'M' || kind == 'B' || kind == 'N' || kind == 'Q' { embolden(mut out, body, p, mut bold) }
+        else { out.push_bytes(body) }
+        out.push_byte('\n')
+        if kind != 'M' { last = kind }
+        gap = false
+        at = end + 1
+    }
+    if last == 'C' { out.push_str("```\n") }
+    if s.len() > 0 && s[s.len() - 1] != '\n' && out.len() > 0 { let keep = out.len() - 1; out.truncate(keep) }
+    out.to_str() ?? source.clone()
+}
+
+/// Copies a line and puts ** around the first place of each phrase that is still to be made bold.
+priv fn embolden(mut out: std.bytes.Bytes, body: [u8], plan: [u8], mut bold: Vec<Slice>) {
+    // Math, code and marks inside a line are left to the person.
+    for c in body { if c == '$' || c == '`' || c == '*' || c == '_' || c == '[' || c == '\\' { out.push_bytes(body); return } }
+    let at: u64 = 0
+    while at < body.len() {
+        let hit = false
+        for i in 0..bold.len() {
+            let w = plan[bold[i].from..bold[i].to]
+            if w.len() < 3 || !starts(body, at, w) { continue }
+            let to = at + w.len()
+            if at > 0 && is_word(char_before(body, at)) || to < body.len() && is_word(char_at(body, to).cp) { continue }
+            if !is_word(char_at(w, 0).cp) || !is_word(char_before(w, w.len())) { continue }
+            out.push_str("**")
+            out.push_bytes(w)
+            out.push_str("**")
+            let _ = try bold.swap_remove(i)
+            at = to
+            hit = true
+            break
+        }
+        if !hit { out.push_byte(body[at]); at += 1 }
+    }
+}
+
+priv fn char_before(t: [u8], at: u64) -> u32 {
+    let k = at - 1
+    while k > 0 && (t[k] & 0xC0) == 0x80 { k -= 1 }
+    char_at(t, k).cp
+}
+
+/// Whether `after` is `before` with nothing but marks and spaces added: every letter, digit and sign of
+/// `before` is there in its order, words are parted as they were, and what is new is a mark in a place for marks.
+pub fn only_adds(before: str, after: str) -> bool {
+    let (a, b) = (std.bytes.of_str(before), std.bytes.of_str(after))
+    let i: u64 = 0
+    let k: u64 = 0
+    // Whether a space stood before the next sign, in each text.
+    let (ga, gb) = (true, true)
+    let opening = true
+    while k < b.len() {
+        while i < a.len() && is_gap(a[i]) { i += 1; ga = true }
+        if is_gap(b[k]) { if b[k] == '\n' { opening = true }; gb = true; k += 1; continue }
+        if i < a.len() && a[i] == b[k] && !(opening && label(b, k) > 0 && label(a, i) == 0) {
+            if ga != gb { return false }
+            i += 1; k += 1
+            ga = false; gb = false; opening = false
+            continue
+        }
+        if opening {
+            // Marks at the head of a line, each with a space after it, and fences.
+            let to = k
+            while to < b.len() && b[to] == b[k] { to += 1 }
+            let done = to == b.len() || is_gap(b[to])
+            if b[k] == '`' && to - k == 3 && done { k = to; continue }
+            if (b[k] == '#' && to - k <= 6 || (b[k] == '-' || b[k] == '>') && to - k == 1) && done { k = to; continue }
+            let n = label(b, k)
+            if n > 0 { k += n; continue }
+        }
+        if starts(b, k, b"**") {
+            // Bold opens before a word and closes after one.
+            let opens = k + 2 < b.len() && !is_gap(b[k + 2]) && (k == 0 || !is_word(char_before(b, k)))
+            let closes = k > 0 && !is_gap(b[k - 1]) && (k + 2 == b.len() || !is_word(char_at(b, k + 2).cp))
+            if opens || closes { k += 2; opening = false; continue }
+        }
+        return false
+    }
+    while i < a.len() { if !is_gap(a[i]) { return false }; i += 1 }
+    true
+}
+
+/// How long the number of a list item at `at` is, like "12." before a space, or 0.
+priv fn label(t: [u8], at: u64) -> u64 {
+    let k = at
+    while k < t.len() && t[k] >= '0' && t[k] <= '9' { k += 1 }
+    if k > at && k + 1 < t.len() && t[k] == '.' && t[k + 1] == ' ' { k + 1 - at } else { 0 }
+}
+
+/// Shapes a text, or answers None when a single word would not come out as it went in.
+pub fn shaped(source: str, plan: str) -> Option<str> {
+    let out = shape(source, plan)
+    if only_adds(source, out) { .Some(out) } else { .None }
+}

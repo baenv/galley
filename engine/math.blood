@@ -2,16 +2,49 @@
 namespace galley
 
 /// The numbers of the math font: its MATH table, the true edges of its glyphs, and the roman face for \text.
-pub struct MathFace { font: math.tex.MathFont, edges: Face, words: Face }
+pub struct MathFace { font: math.tex.MathFont, edges: Face, words: Face, priv integrals: Vec<u16>, priv sums: Vec<u16> }
+
+pub fn MathFace.new(font: math.tex.MathFont, edges: Face, words: Face) -> MathFace {
+    let integrals: Vec<u16> = []
+    for cp in 0x222Bu32..0x2234u32 {
+        let g = edges.glyph(cp)
+        if g == 0 { continue }
+        integrals.push(g)
+        for i in 0..math.tex.MathFont.vert_variant_count(font, g) { if math.tex.MathFont.vert_variant(font, g, i) is .Some(v) && v.variant_glyph != g { integrals.push(v.variant_glyph) } }
+    }
+    let sums: Vec<u16> = []
+    for cp in [0x220Fu32, 0x2210, 0x2211, 0x22C0, 0x22C1, 0x22C2, 0x22C3, 0x2A00, 0x2A01, 0x2A02, 0x2A04, 0x2A06] {
+        let g = edges.glyph(cp)
+        for i in 0..math.tex.MathFont.vert_variant_count(font, g) { if math.tex.MathFont.vert_variant(font, g, i) is .Some(v) && v.variant_glyph != g { sums.push(v.variant_glyph) } }
+    }
+    MathFace { font: font.clone(), edges: edges.clone(), words: words.clone(), integrals, sums }
+}
+
+/// Small Greek letters and the partial sign are italic in a formula, as Latin ones are.
+priv fn slanted(cp: u32) -> u32 {
+    if cp >= 0x3B1 && cp <= 0x3C9 { return 0x1D6FC + (cp - 0x3B1) }
+    match cp { 0x2202 => 0x1D715, 0x3F5 => 0x1D716, 0x3D1 => 0x1D717, 0x3F0 => 0x1D718, 0x3D5 => 0x1D719, 0x3F1 => 0x1D71A, 0x3D6 => 0x1D71B, _ => cp }
+}
 
 impl math.tex.MathMetrics for MathFace {
-    fn constants(m: MathFace) -> math.tex.MathConstants { m.font.math.clone() }
-    fn glyph_metrics(m: MathFace, codepoint: u32) -> math.tex.GlyphMetrics { m.glyph_metrics_by_id(m.edges.glyph(codepoint), codepoint) }
+    /// The font's own numbers, but for three that LaTeX takes from Computer Modern: how far an index hangs
+    /// below its letter, and below or above a large sign.
+    fn constants(m: MathFace) -> math.tex.MathConstants { math.tex.MathConstants { subscript_shift_down: 0.15, subscript_baseline_drop_min: 0.037, superscript_baseline_drop_max: 0.28, ..m.font.math } }
+    fn glyph_metrics(m: MathFace, codepoint: u32) -> math.tex.GlyphMetrics {
+        let g = m.glyph_metrics_by_id(m.edges.glyph(slanted(codepoint)), codepoint)
+        // An accent takes no room of its own.
+        if codepoint == 0x2C6 || codepoint == 0x2DC { g.advance = 0.0 }
+        g
+    }
     fn glyph_metrics_by_id(m: MathFace, glyph_id: u16, fallback_cp: u32) -> math.tex.GlyphMetrics {
         let g = math.tex.MathFont.glyph_metrics_by_id(m.font, glyph_id, fallback_cp)
         let i = glyph_id.to_u64()
         if i == 0 || i >= m.edges.high.len() { return g }
-        math.tex.GlyphMetrics { ascent: m.edges.high[i], descent: 0.0 - m.edges.low[i], has_exact_extents: true, ..g }
+        // A display sum is a tenth of an em taller to TeX than its ink, above and below.
+        let room: f32 = if m.sums.contains(glyph_id) { 0.1 } else { 0.0 }
+        // An integral's width counts its slant, so that the lower limit can stand further in than the upper one.
+        let wide = m.integrals.contains(glyph_id) && g.italic_correction < g.advance
+        math.tex.GlyphMetrics { advance: if wide { g.advance - g.italic_correction } else { g.advance }, ascent: m.edges.high[i] + room, descent: room - m.edges.low[i], has_exact_extents: true, ..g }
     }
     fn text_metrics(m: MathFace, text: str) -> math.tex.TextMetrics {
         let inks: Vec<Ink> = []
@@ -144,7 +177,13 @@ pub fn plain_math(s: [u8]) -> std.bytes.Bytes {
         if is_one(name, "Longrightarrow") { out.push_str("\\Rightarrow"); i = end; continue }
         if is_one(name, "leqslant") { out.push_str("\\leq"); i = end; continue }
         if is_one(name, "geqslant") { out.push_str("\\geq"); i = end; continue }
-        if is_one(name, "dotsc dotso dotsb dotsm") { out.push_str(if name[4] == 'c' || name[4] == 'o' { "\\ldots" } else { "\\cdots" }); i = end; continue }
+        // LaTeX sets three dots apart by thin spaces; the font's own sign is narrower.
+        if is_one(name, "cdots dotsb dotsm ldots dots dotsc dotso") {
+            let dot = if is_one(name, "cdots dotsb dotsm") { "{\\cdot}" } else { "{.}" }
+            out.push_str("\\left.$dot\\,$dot\\,$dot\\right.")
+            i = end
+            continue
+        }
         if is_one(name, "mathcal mathscr") {
             let cells: [u8] = if to > from { s[from + 1..to - 1] } else if from < s.len() { s[from..from + 1] } else { s[from..from] }
             for b in cells { push_char(mut out, script(b)) }
@@ -193,6 +232,17 @@ pub fn MathFace.set(m: MathFace, src: [u8], size: f32, display: bool) -> Formula
             .Glyph { x, y, size, codepoint, glyph_id } => f.inks.push(if glyph_id != 0 { Ink { glyph: glyph_id.to_u32(), face: MATH, size, x, y } } else { Ink { glyph: codepoint, face: SYSTEM, size, x, y } }),
             .Rule { x, y, width, height } => f.bars.push(Bar { x, y, w: width, h: height }),
             .Text { x, y, size, byte_off, byte_len } => { let _ = m.words.run(b.text_at(byte_off, byte_len) ?? "", ROMAN, size, x, y, mut f.inks) }
+        }
+    }
+    // TeX keeps another tenth of an em clear beyond a sum's limits.
+    let sum: Option<Ink> = .None
+    for k in f.inks { if k.face == MATH && m.sums.contains(k.glyph.to_u16()) { sum = .Some(k) } }
+    if sum is .Some(k) {
+        for l in f.inks {
+            if l.size >= k.size || l.face != MATH || l.x < k.x - 0.1 * k.size || l.x > k.x + 1.4 * k.size { continue }
+            let g = l.glyph.to_u64()
+            if l.y < k.y - 0.5 * k.size { f.depth = std.num.max(f.depth, 0.1 * k.size - l.y - m.edges.low[g] * l.size) }
+            if l.y > k.y + 0.95 * k.size { f.height = std.num.max(f.height, 0.1 * k.size + l.y + m.edges.high[g] * l.size) }
         }
     }
     f

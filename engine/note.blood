@@ -405,5 +405,15 @@ priv fn Note.point(mut n: Note, names: Names, me: u32) {
         n.blocks[i].first = first
         n.blocks[i].count = if b.kind is .Table { b.count } else { out.len() - first }
     }
+    // Links are numbered as they are read, so that a line's links count up from its first.
+    let place = [0u32 for _ in 0..n.links.len() + 1]
+    let links: Vec<Link> = []
+    for p in mut out {
+        if p.link == 0 { continue }
+        let k = p.link.to_u64()
+        if place[k] == 0 { links.push(n.links[k - 1]); place[k] = links.len().to_u32() }
+        p.link = place[k]
+    }
+    n.links = links
     n.pieces = out
 }

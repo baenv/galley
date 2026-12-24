@@ -153,7 +153,8 @@ priv fn Row.word(mut r: Row, f: Fonts, face: u8, size: f32, tone: u8, style: u8,
         }
         x = next
         ink = end
-        left = cut
+        // The next part's glyphs start at the ligature this cut would part.
+        left = head
     }
     r.chars.clear()
 }

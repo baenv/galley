@@ -92,7 +92,9 @@ priv fn tex_math(mut out: std.bytes.Bytes, s: [u8], display: bool) {
         while end < t.to && s[end] != '}' { end += 1 }
         own = is_one(s[t.from + 7..end], "align align* gather gather* multline multline* equation equation* eqnarray eqnarray* alignat alignat* flalign flalign*")
     }
-    out.push_str(if own { "\n" } else if display { "\n\\[\n" } else { "$$" })
+    // An empty line before a display would leave one on the page too.
+    if display && out.len() > 0 && out.view_of()[out.len() - 1] != '\n' { out.push_byte('\n') }
+    if !own { out.push_str(if display { "\\[\n" } else { "$$" }) }
     let line = t.from
     while line < t.to {
         let end = std.num.min(line_end(s, line), t.to)
@@ -234,7 +236,7 @@ pub fn Note.latex(n: Note, f: Fonts) -> str {
             }
             .Para => {
                 // The empty line before was written already; a formula takes it back.
-                if n.pieces[b.first].op is .Display && after_text && w.out.len() > 1 && w.out.view_of()[w.out.len() - 1] == '\n' { let kept = w.out.len() - 1; w.out.truncate(kept) }
+                if n.pieces[b.first].op is .Display && after_text { w.trim_end() }
                 w.pieces(f, n, b.first, end, false)
                 w.out.push_str("\n\n")
                 text = true
@@ -282,6 +284,8 @@ pub fn Note.latex(n: Note, f: Fonts) -> str {
 
 /// Leaves one line end where a block closed with an empty line, which LaTeX would answer with more space.
 priv fn Writer.trim_end(mut w: Writer) {
+    // What follows code directly would run into it: fancyvrb leaves the line open.
+    if w.out.len() > 16 && starts(w.out.view_of(), w.out.len() - 16, b"\\end{Verbatim}\n\n") { return }
     let n = w.out.len()
     while n > 1 && w.out.view_of()[n - 1] == '\n' && w.out.view_of()[n - 2] == '\n' { n -= 1 }
     w.out.truncate(n)

@@ -137,7 +137,7 @@ pub fn Shelf.drop(mut s: Shelf, id: u32) {
 }
 
 /// Whether a title may be looked for in plain text: long enough, and not a word that half the notes use.
-priv fn Shelf.speaks(s: Shelf, title: str) -> bool {
+pub fn Shelf.speaks(s: Shelf, title: str) -> bool {
     let words: Vec<str> = []
     each_word(std.bytes.of_str(title)) { w, _, _ => words.push(w.clone()) }
     let letters: u64 = 0

@@ -1,0 +1,48 @@
+namespace galley
+
+pub fn test_desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d = Desk.new()
+    let packs = ["lmroman10-regular", "lmroman10-italic", "lmroman10-bold", "lmroman10-bolditalic", "lmmono10-regular", "lmroman12-bold", "lmroman17-regular", "lmroman12-regular", "lmroman9-regular", "lmroman8-regular", "latinmodern-math"]
+    for i in 0..packs.len() { assert d.load(i, std.sys.Fs.read("fonts/${packs[i]}.gm")?) }
+    assert !d.ready()
+    assert d.load(FORMULAS, std.sys.Fs.read("fonts/latinmodern-math.otf")?)
+    assert d.load(PATTERNS, std.sys.Fs.read("fonts/hyph-en-us.pat.txt")?)
+    assert d.load(EXCEPTIONS, std.sys.Fs.read("fonts/hyph-en-us.hyp.txt")?)
+    assert d.ready()
+    d
+}
+
+test "a desk sets a note and tells about it" {
+    provide { std.sys.Host } {
+        let d = test_desk()?
+        assert !d.load(0, b"nonsense")
+        d.know("7\t1\tFourier Series\n9\t0\tUses\n")
+        let s = "# Heat\n\n## Uses\n\nSee Fourier series, [[Uses]] and [[Lost]].\n\n![](a.png)\n\n$$$$\\frac{$$$$\n"
+        d.image("a.png", 100.0, 50.0)
+        assert d.set(3, std.bytes.of_str(s)) == 1
+        let f = d.facts()
+        assert f.title == "Heat" && f.pages == 1 && f.outline.len() == 1 && f.images.len() == 1 && f.troubles.len() == 1
+        assert f.links.len() == 3
+        assert f.links[0].kind == "found" && f.links[0].id == 7
+        assert f.links[1].kind == "written" && f.links[1].id == 9
+        assert f.links[2].to == "Lost" && f.links[2].id == 0
+        d.page(0)
+        assert d.out.len() > 200
+        d.latex()
+        assert (d.out.to_str() ?? "").contains("\\includegraphics")
+        d.tell(f)
+        assert (d.out.to_str() ?? "").contains("\"id\":7")
+    }
+}
+
+test "found links before written ones keep their places" {
+    provide { std.sys.Host } {
+        let d = test_desk()?
+        d.know("7\t1\tFourier Series\n9\t1\tHeat Equation\n")
+        let _ = d.set(3, b"The heat equation met [[Lost]] before Fourier series and https://a.org did.\n\n| a | b |\n|---|---|\n| [[Gone]] | Fourier series |\n")
+        let f = d.facts()
+        let got = std.bytes.Bytes.new()
+        for l in f.links { got.push_str("${l.kind}:${l.id} ") }
+        assert (got.to_str() ?? "") == "found:9 written:0 found:7 web:0 written:0 "
+    }
+}
