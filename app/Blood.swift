@@ -164,7 +164,7 @@ enum Wordmark {
 /// The head of the sidebar: the stain, never quite still, and over it the name, which bleeds slowly.
 final class Masthead: NSView {
     static let size: CGFloat = 44, feet: CGFloat = 78, floor: CGFloat = 34
-    private let name = Name(), ground = Ground()
+    private let name = Name(), ground = Ground(), letters = Letters()
     private var timer: Timer?, seen: NSObjectProtocol?
     private var beat = 0
 
@@ -172,7 +172,7 @@ final class Masthead: NSView {
     override var mouseDownCanMoveWindow: Bool { true }
     init() {
         super.init(frame: .zero)
-        addSubview(ground); addSubview(name)
+        for v in [ground, name, letters] { v.wantsLayer = true; addSubview(v) }
         setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel("Galley")
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -180,6 +180,7 @@ final class Masthead: NSView {
         super.layout()
         ground.frame = bounds
         name.frame = CGRect(x: 0, y: 0, width: bounds.width, height: Masthead.feet + Masthead.floor)
+        letters.frame = name.frame
     }
 
     override func viewDidMoveToWindow() {
@@ -189,16 +190,18 @@ final class Masthead: NSView {
         run()
     }
 
-    /// It moves only while the window can be seen.
+    /// It moves only while the window can be seen. Time runs as in marrow, sixty beats a second, but this
+    /// stands open all day, so only every fourth is drawn.
     private func run() {
         guard let window, window.occlusionState.contains(.visible), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { timer?.invalidate(); timer = nil; return }
         guard timer == nil else { return }
-        let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] t in
+        let t = Timer(timeInterval: 4 / 60, repeats: true) { [weak self] t in
             guard let self else { t.invalidate(); return }
-            beat += 1
+            beat += 4
             name.beat = beat
-            if beat % 9 == 0 { ground.phase = beat / 9 % 160 }
+            if beat % 36 == 0 { ground.phase = beat / 9 % 160 }
         }
+        t.tolerance = 0.01
         RunLoop.main.add(t, forMode: .common)
         timer = t
     }
@@ -217,7 +220,13 @@ final class Masthead: NSView {
         override func draw(_ r: NSRect) {
             let s = Masthead.size
             for w in Wordmark.wounds { Wordmark.trickle((beat + w.late) % Wordmark.period, x: 18 + s * w.x, y: Masthead.feet - s * 0.03, size: s, floor: Masthead.floor) }
-            Wordmark.draw(at: CGPoint(x: 18, y: Masthead.feet), size: s)
         }
+    }
+
+    /// The letters stand still over what runs from them, so they are drawn once.
+    private final class Letters: NSView {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+        override func draw(_ r: NSRect) { Wordmark.draw(at: CGPoint(x: 18, y: Masthead.feet), size: Masthead.size) }
     }
 }
