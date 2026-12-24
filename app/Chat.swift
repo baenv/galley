@@ -31,7 +31,7 @@ final class Chat: Pane {
     var onSize: (() -> Void)?, onLeave: (() -> Void)?
     let box = Box("ask: format, combine, find duplicates, or anything about your notes", hint: "⌘K", icon: .voice)
     private(set) var talks: [Talk] = []
-    private var open = false { didSet { fold.words = open ? "hide" : "show"; onSize?() } }
+    var open = false { didSet { fold.words = open ? "hide" : "show"; onSize?() } }
     private lazy var fold = Press("show", nil, .quiet, tip: "Hide or show the answers") { [weak self] in self?.open.toggle() }
     private let scroll = NSScrollView(), list = Rolls()
     private var views: [TalkView] = []

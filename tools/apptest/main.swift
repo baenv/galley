@@ -197,9 +197,12 @@ check(until { app.now == id("The Fourier Series") && page.string.hasPrefix("# Th
 let rush = try String(contentsOf: here.appendingPathComponent("samples/lecture.md"), encoding: .utf8)
 fresh()
 page.insertText(rush, replacementRange: page.selectedRange())
-wait(0.2); picture("lecture-1-typed")
-ask("format this note")
-wait(0.2); picture("lecture-2-set")
+/// The top of the page in a tall window, with the answers put away.
+func top(_ name: String) { app.chat.open = false; app.window.setContentSize(NSSize(width: 1000, height: 1240)); wait(0.3); app.paper.contentView.scroll(to: .zero); app.paper.reflectScrolledClipView(app.paper.contentView); wait(0.1); picture(name) }
+top("lecture-1-typed")
+let made = ask("format this note")
+check(made.changed == ["Lecture 7 Diffusion"], "what was changed goes by its new title", made.changed)
+top("lecture-2-set")
 check(letters(page.string) == letters(rush) && page.string != rush, "every word of the lecture is there", page.string)
 let lecture = page.string
 try lecture.write(to: out.appendingPathComponent("app-lecture.md"), atomically: true, encoding: .utf8)
@@ -216,7 +219,9 @@ for w in words(rush.replacingOccurrences(of: #"\$\$[^$]*\$\$"#, with: "", option
 check(!read.isEmpty && lost.isEmpty, "every word stands in the PDF, in its order", (lost, read.prefix(300)))
 
 app.window.setContentSize(NSSize(width: 720, height: 560))
+app.paper.contentView.scroll(to: .zero)
 wait(0.2); picture("narrow")
+check(app.side.frame.width >= 210, "a narrow window leaves the list its room", app.side.frame.width)
 
 if CommandLine.arguments.contains("--ideas"), Writer.off == nil {
     app.window.setContentSize(NSSize(width: 1160, height: 860))
@@ -225,6 +230,7 @@ if CommandLine.arguments.contains("--ideas"), Writer.off == nil {
     type("The energy is one half m v squared.\n\nNext.")
     app.formatNote(nil)
     check(until(25) { !app.ideas.isEmpty }, "a formula said in words is offered")
+    check(app.strip.wanted > 0 && app.strip.offers, "and seen")
     check(page.string.contains("one half m v squared"), "and nothing changes before it is taken")
     picture("idea")
     app.useIdea(nil)

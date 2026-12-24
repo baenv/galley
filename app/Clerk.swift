@@ -22,14 +22,14 @@ extension App {
     /// What a note is called. Two with one title are told apart by their files.
     func name(_ id: UInt32) -> String {
         let file = store.notes[id]?.name ?? "Untitled"
-        guard let title = titles[id]?.title else { return file }
+        guard let title = id == now && !facts.title.isEmpty ? facts.title : titles[id]?.title, !Store.isUntitled(title) else { return file }
         return title != file && titles.contains { $0.key != id && $0.value.title == title } ? "\(title) (\(file))" : title
     }
     /// The same for a whole list, looking at each title once.
     func names(_ all: [Store.Note]) -> [UInt32: String] {
         let shared = Dictionary(all.compactMap { titles[$0.id]?.title }.map { ($0, 1) }, uniquingKeysWith: +)
         return Dictionary(uniqueKeysWithValues: all.map { n in
-            guard let t = titles[n.id]?.title else { return (n.id, n.name) }
+            guard let t = titles[n.id]?.title, !Store.isUntitled(t) else { return (n.id, n.name) }
             return (n.id, t != n.name && shared[t, default: 0] > 1 ? "\(t) (\(n.name))" : t)
         })
     }

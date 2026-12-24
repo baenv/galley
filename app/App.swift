@@ -8,14 +8,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     var window: NSWindow!
     private let split = Split()
-    private let side = Pane(), middle = Pane()
+    let side = Pane(), middle = Pane()
     let search = Box("search notes", hint: "⌘⇧O")
     private let head = Masthead()
     private let list = List("Notes", keeps: true), kin = List("Links of this note", keeps: false)
     let paper: Paper, editor: Editor
     private let counts = Label()
     private var state = "" { didSet { count() } }
-    private let strip = Strip()
+    let strip = Strip()
     let chat = Chat()
     /// The checks run without a window on the screen.
     var shown = true
@@ -30,7 +30,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var named: String?
     private var dirty = false
     private var saving = 0
-    private var facts = Desk.Facts()
+    private(set) var facts = Desk.Facts()
     private var pictures: [String: CGImage] = [:], missing: Set<String> = []
 
     var titles: [UInt32: Shelf.Title] = [:]
@@ -135,6 +135,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         auto.frame = CGRect(x: format.frame.maxX + 18, y: 16, width: a.width, height: 24)
         texs.frame = CGRect(x: s.width - 24 - t.width, y: 14, width: t.width, height: 28)
         pdfs.frame = CGRect(x: texs.frame.minX - 10 - p.width, y: 14, width: p.width, height: 28)
+        // In a narrow window it is only in the menu.
+        auto.isHidden = auto.frame.maxX + 12 > pdfs.frame.minX
         let from = auto.frame.maxX + 12
         counts.frame = CGRect(x: from, y: 19, width: max(0, pdfs.frame.minX - 18 - from), height: 18)
         counts.isHidden = counts.frame.width < 70
@@ -161,6 +163,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     func splitView(_ v: NSSplitView, constrainMinCoordinate p: CGFloat, ofSubviewAt i: Int) -> CGFloat { 210 }
     func splitView(_ v: NSSplitView, constrainMaxCoordinate p: CGFloat, ofSubviewAt i: Int) -> CGFloat { 360 }
+    func splitView(_ v: NSSplitView, shouldAdjustSizeOfSubview s: NSView) -> Bool { s !== side }
 
     private func listen() {
         editor.onEdit = { [weak self] in self?.edited() }
@@ -328,7 +331,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// The title, or the first words of a note without one.
     private func title() -> String {
         if !facts.title.isEmpty { return facts.title }
-        let line = editor.string.split(separator: "\n").first { !$0.allSatisfy(\.isWhitespace) } ?? ""
+        let line = editor.string.replacingOccurrences(of: "[[", with: "").replacingOccurrences(of: "]]", with: "").split(separator: "\n").first { !$0.allSatisfy(\.isWhitespace) } ?? ""
         return line.split(separator: " ").filter { $0.contains { $0.isLetter || $0.isNumber } }.prefix(6).joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: "#*>-$. "))
     }
 
@@ -698,6 +701,8 @@ final class Strip: NSView {
     private lazy var shut = Press("", .cross, .quiet, tip: "Close") { [weak self] in self?.quiet() }
 
     override var isFlipped: Bool { true }
+    /// Whether a formula is there to be taken.
+    var offers: Bool { note == nil && idea != nil }
     var wanted: CGFloat {
         if note != nil { return max(52, words(note!.words).boundingRect(with: CGSize(width: room, height: 400), options: .usesLineFragmentOrigin).height + 30) }
         return idea == nil ? 0 : max(64, paper.height + 24)
@@ -718,7 +723,11 @@ final class Strip: NSView {
     private func quiet() { timer?.invalidate(); note = nil; changed() }
 
     func offer(_ w: String?, _ at: Int, _ of: Int, _ s: Sheet?) {
-        if let w, let s { idea = (w, at, of, s) } else { idea = nil }
+        if let w, let s {
+            idea = (w, at, of, s)
+            // What only tells something makes room for what asks something.
+            if note?.act == nil { timer?.invalidate(); note = nil }
+        } else { idea = nil }
         changed()
     }
 

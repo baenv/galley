@@ -69,14 +69,14 @@ try FileManager.default.moveItem(at: dir.appendingPathComponent("One.md"), to: d
 wait { s.notes[one]?.name == "Uno" }
 check(s.notes[one]?.name == "Uno" && gone.isEmpty, "a file renamed in the Finder stays the same note")
 
-var lies: (from: URL, to: URL)?, asked = false
+var lies: Store.Gone?, asked = false
 s.trash(one) { lies = $0; asked = true }
 wait { asked }
 check(!names().contains("Uno.md") && s.notes[one] == nil && lies != nil && FileManager.default.fileExists(atPath: lies!.to.path), "moves to the Trash")
 asked = false
 if let lies { s.putBack(lies) { asked = true } }
 wait { asked }
-check(text("Uno.md") == "my own words", "and back")
+check(text("Uno.md") == "my own words" && s.notes[one] != nil, "and back, as the note it was")
 
 let id = s.notes.values.first { $0.name == "Race" }!.id
 gone = []
