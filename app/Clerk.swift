@@ -86,7 +86,7 @@ extension App {
     /// Adds a note with a text.
     func create(_ text: String, _ title: String, then: @escaping (UInt32) -> Void) {
         let id = store.add()
-        store.save(id, text, seen: nil, name: title) { [weak self] _ in
+        put(id, text, nil, title) { [weak self] in
             guard let self else { return }
             shelf.change(put: [(id, Store.clean(title), text)]) { self.learn($0); then(id) }
         }
@@ -269,7 +269,7 @@ extension App {
                 var deed = Deed(made: [(new, w.text)], back: back)
                 t.choices = [Talk.Choice(question: "And the \(ids.count) notes it was made of?", options: [("keep them", nil), ("move them to the trash", names.prefix(6).joined(separator: ", ") + (names.count > 6 ? " and \(names.count - 6) more" : ""))], many: false, go: "") { [weak self] picked in
                     guard let self, picked == [1] else { self?.chat.show(t); return }
-                    throwAway(ids, texts, for: Dictionary(uniqueKeysWithValues: ids.map { ($0, new) })) { [weak self] gone, _, left in
+                    throwAway(ids, texts.merging([new: w.text]) { $1 }, for: Dictionary(uniqueKeysWithValues: ids.map { ($0, new) })) { [weak self] gone, _, left in
                         deed.trashed = gone
                         self?.finish(t, t.answer + " \(gone.count == ids.count ? "The \(gone.count) old ones are" : "\(gone.count) of the old ones \(gone.count == 1 ? "is" : "are")") in the Trash.\(left)", deed, changed: names)
                     }
@@ -281,6 +281,8 @@ extension App {
 
     /// The texts of notes as they are now.
     private func texts(_ ids: [UInt32], then: @escaping ([UInt32: String]) -> Void) {
+        // The shelf compares what was saved last, so that has to be what is on the page.
+        save()
         var rest = ids[...], out: [UInt32: String] = [:]
         func next() {
             guard let id = rest.popFirst() else { then(out); return }
@@ -291,14 +293,15 @@ extension App {
     }
 
     /// Moves notes to the Trash that another one, its `stay`, says all of. One that was written on since it was
-    /// read stays, and so does one whose `stay` is gone or changed.
+    /// read stays, and so does one whose `stay` is gone, changed or on no disk yet.
     private func throwAway(_ ids: [UInt32], _ was: [UInt32: String], for stay: [UInt32: UInt32], then: @escaping ([Store.Gone], [String], String) -> Void) {
-        let all = Set(ids).union(stay.values.filter { was[$0] != nil })
+        let all = Set(ids).union(stay.values)
         check(all.compactMap { id in was[id].map { (id, $0) } }) { [weak self] same in
             guard let self else { return }
-            let go = ids.filter { id in same.contains(id) && stay[id].map { self.store.notes[$0] != nil && (was[$0] == nil || same.contains($0)) } ?? false }
+            let safe = Set(Set(stay.values).filter { same.contains($0) && self.ready($0) })
+            let go = ids.filter { id in same.contains(id) && stay[id].map(safe.contains) ?? false }
             let left = ids.filter { !go.contains($0) }.map(name), names = go.map(name)
-            discard(go) { then($0, names, left.isEmpty ? "" : " \(left.joined(separator: " and ")) changed since, so \(left.count == 1 ? "it stays" : "they stay").") }
+            discard(go) { then($0, names, left.isEmpty ? "" : " \(left.joined(separator: " and ")) \(left.count == 1 ? "stays" : "stay"), because something was changed since.") }
         }
     }
 

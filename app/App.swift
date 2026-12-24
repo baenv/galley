@@ -37,6 +37,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var loaded = false
     /// Texts of notes that were left before they could be written. They are tried again, and shown when the note is opened.
     private var kept: [UInt32: (text: String, seen: Data?, name: String?)] = [:]
+    /// The number of each note's latest save. What an older one could not write does not matter any more.
+    private var turn: [UInt32: Int] = [:]
     /// Requests that are with Claude, by the folder of copies each works in.
     var running: [URL: Claude] = [:]
     /// Tells that a note could not be saved as the app quits, and answers whether to stay.
@@ -237,6 +239,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             let last = UserDefaults.standard.string(forKey: "open")
             open((notes.first { $0.name == last } ?? notes.first { $0.name.hasPrefix("Welcome") } ?? notes[0]).id)
         } else if now == nil, started, let first = notes.first { open(first.id) }
+        // It has come from iCloud, or can be read again.
+        if coming, let id = now, store.notes[id]?.pending == false { bring(id) }
         if let hits { show(hits); return }
         var rows: [List.Row] = [.head("notes", notes.count)]
         let names = self.names(notes)
@@ -318,7 +322,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             named = nil
             editor.open(mine?.text ?? t?.text ?? "")
             // A file that is there and cannot be read is not written to.
-            guard mine != nil || t != nil || store.url(id) == nil else { state = "this file cannot be read"; set(); return }
+            guard mine != nil || t != nil || store.url(id) == nil else { state = "this file cannot be read"; coming = true; set(); return }
             loaded = true
             editor.isEditable = true
             seen = mine.map(\.seen) ?? t?.seen
@@ -340,15 +344,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         // A picture that was not there may be by now.
         missing = []
         guard let id = now else { return }
-        defer { now = nil; loaded = false; dirty = false; near = Shelf.Kin() }
+        defer { now = nil; loaded = false; dirty = false; coming = false; near = Shelf.Kin() }
         guard loaded else { return }
         let name = fileName()
         if dirty { save(name: name) } else if let name { store.rename(id, name) }
-        if editor.string.allSatisfy(\.isWhitespace), seen == nil { store.forget(id) }
+        if editor.string.allSatisfy(\.isWhitespace), seen == nil, store.url(id) == nil { store.forget(id) }
     }
 
     /// Takes the open note off the page.
-    func shut() { now = nil; loaded = false; dirty = false; editor.open("") }
+    func shut() { now = nil; loaded = false; dirty = false; coming = false; editor.open(""); editor.isEditable = false }
 
     /// Whether a note may go: what was typed into it is in its file. Says so when it is not.
     func ready(_ id: UInt32) -> Bool {
@@ -360,14 +364,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// Writes what is on no disk yet, and waits for it. Answers why that failed, if it did.
     private func flush(name: String? = nil) -> String? {
         saver?.invalidate()
-        for (id, k) in kept { if case .failed(let why) = store.saveNow(id, k.text, seen: k.seen, name: k.name) { return why }; kept[id] = nil }
-        guard let id = now, loaded, dirty || saving[id, default: 0] > 0 || name != nil, !editor.string.allSatisfy(\.isWhitespace) || seen != nil else { return nil }
+        var failed: String?
+        for (id, k) in kept { if case .failed(let why) = store.saveNow(id, k.text, seen: k.seen, name: k.name) { failed = failed ?? why } else { kept[id] = nil } }
+        guard let id = now, loaded, dirty || saving[id, default: 0] > 0 || name != nil, !editor.string.allSatisfy(\.isWhitespace) || seen != nil || store.url(id) != nil else { return failed }
+        turn[id, default: 0] += 1
         switch store.saveNow(id, editor.string, seen: seen, name: name) {
         case .done(let p): seen = p; dirty = false
         case .empty: break
-        case .failed(let why): dirty = true; state = "not saved"; return why
+        case .failed(let why): dirty = true; state = "not saved"; return failed ?? why
         }
-        return nil
+        return failed
     }
 
     /// What the file should be called now, or nil when its name was given by hand.
@@ -405,10 +411,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         shelf.change(put: [(id, store.notes[id]?.name ?? "Untitled", text)]) { [weak self] in self?.learn($0) }
     }
 
-    private func put(_ id: UInt32, _ text: String, _ from: Data?, _ name: String?) {
+    func put(_ id: UInt32, _ text: String, _ from: Data?, _ name: String?, then: (() -> Void)? = nil) {
         saving[id, default: 0] += 1
+        turn[id, default: 0] += 1
+        kept[id] = nil
+        let mine = turn[id]
         store.save(id, text, seen: from, name: name) { [weak self] r in
             guard let self else { return }
+            defer { then?() }
             saving[id, default: 1] -= 1
             switch r {
             case .done(let p):
@@ -416,6 +426,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
                 if kept.isEmpty, !loaded || state != "not saved" { strip.over(.saving) }
             case .empty: break
             case .failed(let why):
+                guard turn[id] == mine else { return }
                 if now == id, loaded { dirty = true; state = "not saved" } else { kept[id] = (text, from, name) }
                 strip.say("\(titles[id]?.title ?? "This note") could not be saved: \(why)", ("try again", { [weak self] in self?.again() }), about: .saving)
             }
@@ -424,7 +435,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     /// Tries once more to write what could not be written.
     private func again() {
-        for (id, k) in kept { kept[id] = nil; put(id, k.text, k.seen, k.name) }
+        for (id, k) in kept { put(id, k.text, k.seen, k.name) }
         save()
     }
 
@@ -593,6 +604,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             strip.say("iCloud Drive is off on this Mac. Turn it on in System Settings, under your name, iCloud. Then your notes can move there.", ("open settings", { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings")!) }))
             return
         }
+        // How saves on their way end is heard first: afterwards the notes have other numbers.
+        store.settle()
+        if saving.values.contains(where: { $0 > 0 }) { DispatchQueue.main.async { [weak self] in self?.moveToCloud() }; return }
         if let why = flush(name: fileName()) { strip.say("Your notes stay here for now, because one could not be saved: \(why)"); return }
         leave()
         editor.open("")

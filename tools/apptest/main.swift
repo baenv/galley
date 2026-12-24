@@ -55,7 +55,7 @@ func fresh() { app.newNote(nil); until { page.string.isEmpty } }
 func letters(_ s: String) -> String { String(s.unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }) }
 @discardableResult func ask(_ w: String, _ secs: Double = 8) -> Talk { app.ask(w); let t = app.chat.talks.last!; until(secs) { t.stage != .working }; return t }
 func pick(_ t: Talk, _ c: Int, _ o: [Int]) { t.choices[c].picked = Set(o); t.choices[c].sent = true; t.choices[c].then(o) }
-func undo(_ t: Talk) -> String { var said: String?; let u = t.undo; t.undo = nil; u?({ said = $0 }); until { said != nil }; return said ?? "nothing to undo" }
+@discardableResult func undo(_ t: Talk) -> String { var said: String?; let u = t.undo; t.undo = nil; u?({ said = $0 }); until { said != nil }; return said ?? "nothing to undo" }
 
 // Typing
 
@@ -202,6 +202,17 @@ check(until { t2.answer.contains("Trash") } && !files().contains("Heat ideas") &
 check(undo(t2) == "", "undo of combine")
 check(until { files() == before } && app.now == id("Meeting"), "all of them are back, and the note that was open is open", (files(), app.now ?? 0))
 
+let t12 = ask("combine my notes about heat")
+until { page.string.hasPrefix("# Notes about heat") }
+page.setSelectedRange(NSRange(location: 0, length: page.text.length)); type("Gone. ")
+pick(t12, 0, [1])
+until { t12.answer.contains("stay") }
+check(files().contains("Heat ideas") && files().contains("The Heat Equation"), "a combined note that was written over takes nothing to the Trash", (t12.answer, files()))
+app.trash(nil)
+check(app.now == nil && !page.isEditable, "with no note open nothing can be typed")
+check(until { files() == before }, "it can be thrown away by hand", files()); t12.undo = nil
+open("Meeting")
+
 let t3 = ask("find duplicates")
 check(t3.choices.first?.options.count == 1 && (t3.choices[0].options[0].words + (t3.choices[0].options[0].why ?? "")).contains("(Heat copy)"), "two notes that say the same", t3.choices.map(\.options))
 pick(t3, 0, [0])
@@ -308,6 +319,17 @@ app.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveN
 check(until { file("Meeting") == meeting! + "Last words." }, "and in the file once the disk takes it", file("Meeting") ?? "")
 check(until { app.strip.says == nil }, "and nothing says otherwise", app.strip.says ?? "")
 
+// A save that fails, and one after it that does not.
+open("Meeting"); wait(0.2)
+page.setSelectedRange(NSRange(location: page.text.length, length: 0))
+try disk.setAttributes([.posixPermissions: 0o555], ofItemAtPath: notes.path)
+page.insertText(" Older", replacementRange: page.selectedRange()); app.save(); app.store.settle()
+try disk.setAttributes([.posixPermissions: 0o755], ofItemAtPath: notes.path)
+page.insertText(" newer", replacementRange: page.selectedRange())
+app.open(id("Heat ideas")); wait(0.4)
+app.applicationDidBecomeActive(Notification(name: NSApplication.didBecomeActiveNotification)); wait(0.4)
+check(file("Meeting")!.hasSuffix(" Older newer"), "what failed before never comes over what was written after", file("Meeting") ?? "")
+
 // A lecture, written down in a hurry
 
 let rush = try String(contentsOf: here.appendingPathComponent("samples/lecture.md"), encoding: .utf8)
@@ -354,8 +376,8 @@ let h = ask("find the notes about number 777")
 let found = Date().timeIntervalSince(t11) * 1000
 check(h.rows.first?.title == "Paper 777", "the right one of a thousand is found", h.rows.map(\.title))
 check(slow < 16, "a key takes no longer than a frame", slow)
-let t12 = Date(); ask("find duplicates", 30)
-print(String(format: "a thousand notes: read in %.1f s, a key %.1f ms on average and %.1f at most, found in %.0f ms, compared in %.0f ms", took, all / 63, slow, found, Date().timeIntervalSince(t12) * 1000))
+let t13 = Date(); ask("find duplicates", 30)
+print(String(format: "a thousand notes: read in %.1f s, a key %.1f ms on average and %.1f at most, found in %.0f ms, compared in %.0f ms", took, all / 63, slow, found, Date().timeIntervalSince(t13) * 1000))
 
 if CommandLine.arguments.contains("--ideas"), Writer.off == nil {
     app.window.setContentSize(NSSize(width: 1160, height: 860))
