@@ -2,6 +2,8 @@
 
 <img src="docs/galley.gif" width="960" alt="A rough lecture note is typed line by line and set as a page. In the last step it is formatted: a title, numbered headings, a list and code appear, and the words stay as they were.">
 
+[try it in your browser](https://galley.nineheavens.online)
+
 you type plain lines. galley sets them as a LaTeX page, on the page you type on.
 
 **it formats.** it finds the title, headings, lists and code by itself. no model, no network.<br>
@@ -78,7 +80,7 @@ zsh tools/verify.sh   # every test, about a minute
 sh page/build.sh      # the web page, one file in out/site
 ```
 
-the page runs the same engine, as wasm. it also needs node, rustc, and python3 with fontTools. it isn't online yet.
+the page runs the same engine, as wasm. it also needs node, rustc, and python3 with fontTools. `npx wrangler deploy -c page/wrangler.jsonc` puts it online.
 
 to commit here, install gitleaks and switch the hooks on once:
 
