@@ -36,7 +36,12 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
 
     private var paper: Paper!, desk: Desk!
     private let stick = CALayer()
-    private var glows: [CALayer] = [], lines_: [CALayer] = []
+    private var glows: [CALayer] = [], lines_: [CALayer] = [], flags: [CALayer] = [], finds: [CALayer] = []
+    /// Words that need a look, and those that were searched for. Both are marked where they stand.
+    private var flagged: [String] = [], sought: String?
+    /// Whether somebody clicked or typed since the note was opened. Until then it is only read, and shows no marks.
+    private var touched = false
+    private static let invite = "The first line names the note. A $ starts a formula."
     private let hint = Label("", Ink.faint)
     private let picks = Picks()
     var picking: Bool { !picks.isHidden }
@@ -77,7 +82,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         paper.table.addSubview(e)
         paper.table.addSubview(e.picks)
         e.hint.font = Type.font(0, 17.5).map { $0 as NSFont } ?? Face.plain(14)
-        e.hint.stringValue = "Just type. It comes out as LaTeX."
+        e.hint.stringValue = Editor.invite
         e.picks.onPick = { [weak e] in e?.take($0) }
         paper.onMoved = { [weak e] in e?.rest() }
         NotificationCenter.default.addObserver(e, selector: #selector(undone), name: .NSUndoManagerDidUndoChange, object: nil)
@@ -130,7 +135,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     }
 
     /// Where the caret stands, when there is one: the marks around it are shown.
-    var focus: Int? { selectedRange().length == 0 && window?.firstResponder === self ? byte(selectedRange().location) : nil }
+    var focus: Int? { touched && selectedRange().length == 0 && window?.firstResponder === self ? byte(selectedRange().location) : nil }
 
     private func rect(_ at: Int) -> CGRect? { desk.caret(byte(at)).map(paper.box(of:)) }
     private func place(_ p: CGPoint) -> Int { let q = paper.onPage(p); return unit(desk.hit(q.page, q.at)) }
@@ -146,15 +151,55 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         let marked = hasMarkedText() ? markedRange() : NSRange()
         lay(&glows, r.length == 0 ? [] : desk.patches(byte(r.location), byte(NSMaxRange(r))).map { paper.onTable($0.page, $0.box) }, on ? Ink.deep.withAlphaComponent(0.6) : Ink.line, -1)
         lay(&lines_, marked.length == 0 ? [] : desk.patches(byte(marked.location), byte(NSMaxRange(marked))).map { let b = paper.onTable($0.page, $0.box); return CGRect(x: b.minX, y: b.maxY - 2, width: b.width, height: 1) }, Ink.dim, 5)
+        lay(&flags, flagged.flatMap { patches(text.range(of: $0)) }, Ink.accent.withAlphaComponent(0.42), -1)
+        lay(&finds, sought.map { patches(text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive])) } ?? [], Ink.edge, -1)
         CATransaction.commit()
-        hint.isHidden = !string.isEmpty || !isEditable
-        if !hint.isHidden, let b = rect(0) { hint.frame = CGRect(x: b.minX + 6, y: b.midY - 14, width: 420, height: 28) }
+        hint.isHidden = !string.isEmpty
+        let says = isEditable ? Editor.invite : "No note is open."
+        if hint.stringValue != says { hint.stringValue = says }
+        if !hint.isHidden, let b = rect(0) { hint.frame = CGRect(x: b.minX + 4, y: b.midY - 14, width: 520, height: 28) }
         if !picks.isHidden, let spot { picks.stand(below: spot, in: paper.contentView.bounds) }
     }
 
     private func lay(_ layers: inout [CALayer], _ boxes: [CGRect], _ colour: NSColor, _ z: CGFloat) {
         while layers.count < boxes.count { let l = CALayer(); l.zPosition = z; l.actions = Editor.still; paper.table.layer!.addSublayer(l); layers.append(l) }
         for (i, l) in layers.enumerated() { l.isHidden = i >= boxes.count; if i < boxes.count { l.frame = boxes[i]; l.backgroundColor = colour.cgColor } }
+    }
+
+    private func patches(_ r: NSRange) -> [CGRect] { r.location == NSNotFound || stale ? [] : desk.patches(byte(r.location), byte(NSMaxRange(r))).map { paper.onTable($0.page, $0.box).insetBy(dx: -2, dy: 0) } }
+
+    /// Marks words on the page that need a look.
+    func flag(_ words: [String]) { if words != flagged { flagged = words; if !stale { point() } } }
+
+    /// Shows where a note says what was searched for: all of it, or the first of its words that is there.
+    func seek(_ words: String) {
+        guard let hit = ([words] + words.split(separator: " ").map(String.init)).first(where: { !$0.isEmpty && text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]).location != NSNotFound }) else { return }
+        sought = hit
+        point()
+        let at = text.range(of: hit, options: [.caseInsensitive, .diacriticInsensitive]).location
+        if let r = rect(at) { paper.see(r, middle: true) }
+    }
+
+    /// Sets the note again, and keeps what is read where it is: the line of the caret, or when the caret came into
+    /// a formula, whose source then stands above it, what follows the formula.
+    func hold(_ act: () -> Void) {
+        let r = selectedRange()
+        var at = min(r.location, text.length)
+        while at < text.length {
+            let line = text.lineRange(for: NSRange(location: at, length: 0))
+            guard textStorage!.attribute(.within, at: NSMaxRange(line) - 1, effectiveRange: nil) as? Int == 2 || ending(line.location) == 2 else { break }
+            at = NSMaxRange(line)
+        }
+        let was = rect(at)
+        act()
+        guard let was, let now = rect(at), abs(now.minY - was.minY) > 0.5, paper.contentView.bounds.intersects(was) else { return }
+        shift(now.minY - was.minY)
+    }
+
+    private func shift(_ by: CGFloat) {
+        let see = paper.contentView.bounds
+        paper.contentView.scroll(to: paper.contentView.constrainBoundsRect(NSRect(origin: NSPoint(x: see.minX, y: see.minY + by), size: see.size)).origin)
+        paper.reflectScrolledClipView(paper.contentView)
     }
 
     private func blink() {
@@ -193,6 +238,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     func open(_ s: String) {
         settleLetters()
         loading = true
+        touched = false; sought = nil
         textStorage!.setAttributedString(NSAttributedString(string: s, attributes: Editor.plain))
         typingAttributes = Editor.plain
         undoManager?.removeAllActions()
@@ -213,10 +259,11 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         let common = (s as NSString).commonPrefix(with: before, options: .literal)
         let shift = (s as NSString).length - text.length
         let same = (common as NSString).length == caret
-        let see = paper.contentView.bounds.origin
+        let see = paper.contentView.bounds.origin, was = touched
         open(s)
         let at = same ? caret : max(0, min(caret + shift, text.length))
         setSelectedRange(NSRange(location: at, length: 0))
+        touched = was
         paper.contentView.scroll(to: see)
     }
 
@@ -253,6 +300,8 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
 
     private func changed() {
         guard !loading else { return }
+        if !shaping { touched = true }
+        sought = nil
         measure()
         goal = nil
         onEdit?()
@@ -265,6 +314,8 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     /// Puts another text in place of a part, as one step that can be undone. The caret stays by its words.
     func put(_ new: String, in r: NSRange, name: String) {
         settleLetters()
+        let was = touched
+        defer { touched = was }
         let caret = selectedRange(), old = text.substring(with: r), shift = (new as NSString).length - r.length
         breakUndoCoalescing()
         undoManager?.beginUndoGrouping()
@@ -334,9 +385,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         let was = rect(selectedRange().location)
         act()
         guard let was, let now = rect(selectedRange().location), abs(now.minY - was.minY) > 0.5 else { return }
-        let see = paper.contentView.bounds.origin
-        paper.contentView.scroll(to: paper.contentView.constrainBoundsRect(NSRect(origin: NSPoint(x: see.x, y: see.y + now.minY - was.minY), size: paper.contentView.bounds.size)).origin)
-        paper.reflectScrolledClipView(paper.contentView)
+        shift(now.minY - was.minY)
     }
 
     /// The lines that are not empty.
@@ -615,7 +664,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
             guard let self, linkStart() == from, text.substring(with: NSRange(location: from, length: selectedRange().location - from)) == part else { return }
             if all.isEmpty { picks.hide(); return }
             asked = part
-            picks.show(all)
+            picks.show(all, for: part)
             point()
         }
     }
@@ -648,6 +697,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
 
     override func setSelectedRanges(_ r: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
         super.setSelectedRanges(r, affinity: affinity, stillSelecting: stillSelecting)
+        if !loading { touched = true; if !stale { sought = nil } }
         if !stillSelecting && !stale && !loading && !dragging { onCaret?() }
     }
 
@@ -731,20 +781,30 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
 /// Titles of notes below the caret, to pick one from.
 final class Picks: NSView {
     var onPick: ((String) -> Void)?
-    private var rows: [String] = [], at = 0
-    private static let tall: CGFloat = 26
+    private var rows: [String] = [], at = 0, part = ""
+    private static let tall: CGFloat = 26, foot = "return links it, esc closes"
 
     override var isFlipped: Bool { true }
     init() { super.init(frame: .zero); isHidden = true; wantsLayer = true; layer?.zPosition = 20; setAccessibilityRole(.list); setAccessibilityLabel("Notes to link to") }
     required init?(coder: NSCoder) { fatalError() }
 
     var current: String? { rows.indices.contains(at) ? rows[at] : nil }
-    func show(_ r: [String]) { if r != rows || isHidden { at = 0 }; rows = r; isHidden = false; needsDisplay = true }
+    /// `part` is what was typed of the title. When no title is just that, it can be linked as a note to come.
+    func show(_ r: [String], for part: String) {
+        let new = part.trimmingCharacters(in: .whitespaces), same = { (t: String) in t.compare(new, options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame }
+        let all = new.count < 2 || r.contains(where: same) ? r : r + [new]
+        if all != rows || isHidden { at = 0 }
+        fresh = all.count > r.count
+        self.part = part; rows = all; isHidden = false; needsDisplay = true
+    }
+    /// Whether the last row is a note that is not there yet.
+    private var fresh = false
     func hide() { isHidden = true; rows = [] }
-    func move(_ by: Int) { at = (at + by + rows.count) % rows.count; needsDisplay = true; NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [.announcement: rows[at]]) }
+    func move(_ by: Int) { at = (at + by + rows.count) % rows.count; needsDisplay = true; NSAccessibility.post(element: self, notification: .announcementRequested, userInfo: [.announcement: words(at)]) }
+    private func words(_ i: Int) -> String { fresh && i == rows.count - 1 ? "a new note called \(rows[i])" : rows[i] }
 
     func stand(below r: CGRect, in see: CGRect) {
-        let w = min(420, (rows.map { $0.ink(Ink.body, Face.plain(13)).size().width }.max() ?? 100) + 56), h = CGFloat(rows.count) * Picks.tall + 12
+        let w = min(420, max(230, (rows.indices.map { words($0).ink(Ink.body, Face.plain(13)).size().width }.max() ?? 100) + 56)), h = CGFloat(rows.count) * Picks.tall + 12 + 22
         let y = r.maxY + 6 + h > see.maxY ? r.minY - 6 - h : r.maxY + 6
         frame = CGRect(x: min(r.minX - 12, see.maxX - w - 12).rounded(), y: y.rounded(), width: w.rounded(.up), height: h)
     }
@@ -752,12 +812,16 @@ final class Picks: NSView {
     override func draw(_ dirty: NSRect) {
         Ink.field.setFill(); bounds.fill()
         Ink.edge.setStroke(); NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
-        for (i, t) in rows.enumerated() {
-            let y = 6 + CGFloat(i) * Picks.tall
+        for i in rows.indices {
+            let y = 6 + CGFloat(i) * Picks.tall, new = fresh && i == rows.count - 1
             if i == at { Ink.line.setFill(); CGRect(x: 1, y: y, width: bounds.width - 2, height: Picks.tall).fill() }
-            Icon.chain.draw(in: CGRect(x: 12, y: y + 7, width: 13, height: 13), i == at ? .wet : .dry)
-            t.ink(i == at ? Ink.white : Ink.dim, Face.plain(13)).draw(with: CGRect(x: 34, y: y + 5, width: bounds.width - 46, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            (new ? Icon.bone : .chain).draw(in: CGRect(x: 12, y: y + 7, width: 13, height: 13), i == at ? .wet : .dry)
+            let t = NSMutableAttributedString(attributedString: words(i).name(i == at ? Ink.white : Ink.dim, Face.plain(13)))
+            let hit = new ? NSRange(location: NSNotFound, length: 0) : (rows[i] as NSString).range(of: part, options: [.caseInsensitive, .diacriticInsensitive])
+            if hit.location != NSNotFound { t.addAttribute(.foregroundColor, value: Ink.coral, range: hit) }
+            t.draw(in: CGRect(x: 34, y: y + 5, width: bounds.width - 46, height: 18))
         }
+        Picks.foot.ink(Ink.faint, Face.plain(11)).draw(at: CGPoint(x: 12, y: bounds.height - 21))
     }
 
     override func mouseDown(with e: NSEvent) { let i = Int((convert(e.locationInWindow, from: nil).y - 6) / Picks.tall); if rows.indices.contains(i) { onPick?(rows[i]) } }

@@ -21,6 +21,12 @@ enum Face {
 
 extension String {
     func ink(_ c: NSColor, _ f: NSFont) -> NSAttributedString { NSAttributedString(string: self, attributes: [.font: f, .foregroundColor: c]) }
+    /// For a name on one line: what does not fit is left out of its middle, as names that begin alike differ at the end.
+    func name(_ c: NSColor, _ f: NSFont) -> NSAttributedString {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingMiddle
+        return NSAttributedString(string: self, attributes: [.font: f, .foregroundColor: c, .paragraphStyle: p])
+    }
 }
 
 /// The icons made for marrow: thirteen dots square, printed in blood when lit and in dry grey when not.
@@ -53,6 +59,16 @@ enum Icon: String {
     case heart = "..###...###...#####.#####.#######################################.###########..###########...#########.....#######.......#####.........###...........#..................."
     /// A new note
     case bone = ".........##..........####.........#####.......######......######......###.##......###.......#####.......#####........#####........#####.........####..........##........."
+
+    /// To tick, and ticked
+    case box = "..............###########..#.........#..#.........#..#.........#..#.........#..#.........#..#.........#..#.........#..#.........#..#.........#..###########.............."
+    case tick = "..............###########..#.........#..#.......#.#..#......##.#..#.....##..#..#.#..##...#..#.##.#....#..#..###....#..#...#.....#..#.........#..###########.............."
+    /// A LaTeX file
+    case braces = "................###.###.....##.....##....##.....##....##.....##....##.....##...##.......##...##.....##....##.....##....##.....##....##.....##.....###.###................"
+    /// The list of notes
+    case rows = "...........................##.########..##.########...............##.########..##.########...............##.########..##.########........................................"
+    /// A secret
+    case lock = ".................#####.......##...##......#.....#......#.....#....###########..###########..#####.#####..#####.#####..###########..###########..........................."
 
     enum Tint { case wet, dry, near }
     private static let cut = 13
@@ -150,12 +166,18 @@ enum Stroke {
     }
 }
 
-/// A word to press, with an icon when it has one. The one that matters most in a place is `loud`.
+/// A word to press, with an icon when it has one. The one that matters most in a place is `main` and red.
 final class Press: NSControl {
-    enum Kind { case quiet, boxed, loud }
+    enum Kind { case quiet, boxed, main, loud }
     var words: String { didSet { setAccessibilityLabel(words); invalidateIntrinsicContentSize(); needsDisplay = true } }
     var icon: Icon? { didSet { needsDisplay = true } }
     var lit = false { didSet { needsDisplay = true } }
+    /// For a switch: whether it is on.
+    var on: Bool? { didSet { setAccessibilityRole(.checkBox); setAccessibilityValue(on == true ? 1 : 0); invalidateIntrinsicContentSize(); needsDisplay = true } }
+    /// Whether it shows its icon alone, where there is no room for the words.
+    var brief = false { didSet { if brief != oldValue { invalidateIntrinsicContentSize(); needsDisplay = true } } }
+    private var seen: String { brief ? "" : words }
+    private var framed: Bool { kind == .boxed || kind == .main }
     private let kind: Kind
     private let does: () -> Void
     private var near = false { didSet { needsDisplay = true } }
@@ -179,24 +201,31 @@ final class Press: NSControl {
     override var isEnabled: Bool { didSet { needsDisplay = true } }
     override var intrinsicContentSize: NSSize {
         if kind == .loud { return NSSize(width: Stroke.stamp(words, at: .zero, size: 12, draws: false), height: 24) }
-        let w = words.ink(Ink.dim, Face.plain(13)).size().width + (icon == nil ? 0 : words.isEmpty ? 13 : 20)
-        return NSSize(width: w.rounded(.up) + (kind == .boxed ? 24 : 0), height: kind == .boxed ? 28 : 24)
+        let w = seen.ink(Ink.dim, Face.plain(13)).size().width + (icon == nil ? 0 : seen.isEmpty ? 13 : 20) + (on == nil ? 0 : 32)
+        return NSSize(width: w.rounded(.up) + (framed ? 24 : 0), height: framed ? 28 : 24)
     }
 
     override func draw(_ dirty: NSRect) {
-        let on = (near || down) && isEnabled
+        let hot = (near || down) && isEnabled
         if kind == .loud {
             Stroke.stamp(words, at: CGPoint(x: 0, y: down ? 3 : 2), size: 12)
             return
         }
-        let colour = !isEnabled ? Ink.edge : lit ? Ink.red : on ? Ink.white : kind == .boxed ? Ink.red : Ink.dim
-        if kind == .boxed {
-            (on ? Ink.dim : Ink.edge).setStroke()
+        let colour = !isEnabled ? Ink.edge : lit ? Ink.red : hot ? Ink.white : kind == .main ? Ink.red : kind == .boxed ? Ink.body : Ink.dim
+        if framed {
+            (!isEnabled ? Ink.line : hot ? Ink.dim : Ink.edge).setStroke()
             NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
         }
-        var x: CGFloat = kind == .boxed ? 12 : 0
-        if let icon { icon.draw(in: CGRect(x: x, y: (bounds.height - 13) / 2, width: 13, height: 13), isEnabled && (lit || kind == .boxed) ? .wet : on ? .near : .dry); x += 20 }
-        let t = words.ink(colour, Face.plain(13))
+        var x: CGFloat = framed ? 12 : 0
+        if let on {
+            let r = CGRect(x: x, y: ((bounds.height - 12) / 2).rounded(), width: 24, height: 12)
+            if on { Ink.accent.setFill(); r.fill() } else { Ink.edge.setStroke(); NSBezierPath(rect: r.insetBy(dx: 0.5, dy: 0.5)).stroke() }
+            (on ? Ink.white : Ink.dim).setFill()
+            CGRect(x: on ? r.maxX - 10 : r.minX + 2, y: r.minY + 2, width: 8, height: 8).fill()
+            x += 32
+        }
+        if let icon { icon.draw(in: CGRect(x: x, y: (bounds.height - 13) / 2, width: 13, height: 13), !isEnabled ? .dry : lit || kind == .main ? .wet : hot || kind == .boxed ? .near : .dry); x += 20 }
+        let t = seen.ink(colour, Face.plain(13))
         t.draw(at: CGPoint(x: x, y: ((bounds.height - t.size().height) / 2).rounded() + (down ? 1 : 0)))
         if window?.firstResponder === self { Stroke.brush(x, bounds.height - 5, t.size().width) }
     }
@@ -235,4 +264,11 @@ class Pane: NSView {
     override func layout() { super.layout(); place?(self, bounds.size) }
     override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); needsLayout = true; needsDisplay = true }
     override func draw(_ dirty: NSRect) { ground.setFill(); bounds.fill(); paint?(bounds.size); if let icon { icon.0.draw(in: CGRect(x: 20, y: bounds.height - 45, width: 13, height: 13), icon.1) } }
+}
+
+/// Where what is above goes on below the edge: its last line fades instead of being cut through.
+final class Fade: NSView {
+    override var isFlipped: Bool { true }
+    override func hitTest(_ p: NSPoint) -> NSView? { nil }
+    override func draw(_ dirty: NSRect) { NSGradient(starting: Ink.ground.withAlphaComponent(0), ending: Ink.ground)?.draw(in: bounds, angle: 90) }
 }

@@ -25,7 +25,7 @@ extension App {
     }
 
     /// Goes on once a note's text is on the page.
-    private func settled(on id: UInt32, _ tries: Int = 100, _ then: @escaping () -> Void) {
+    func settled(on id: UInt32, _ tries: Int = 100, _ then: @escaping () -> Void) {
         if now == id, editor.isEditable { then(); return }
         guard tries > 0, now == id else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in self?.settled(on: id, tries - 1, then) }
@@ -43,22 +43,26 @@ extension App {
     @objc func moveNotes(_ s: Any?) { moveToCloud() }
 
     @objc func setUpBackup(_ s: Any?) {
-        guard let backup else { return }
-        let q = NSAlert()
-        q.messageText = "Back up to a git repository of yours"
-        q.informativeText = "Make an empty, private repository, on GitHub for example, and give its SSH address. All notes and their pictures are sent there every hour and when Galley quits. Whoever can read the repository can read your notes. A note that seems to hold a password or a key is not sent."
-        let box = NSTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
-        box.placeholderString = "git@github.com:you/notes.git"
-        q.accessoryView = box
-        q.addButton(withTitle: "Back Up"); q.addButton(withTitle: "Cancel")
-        q.window.initialFirstResponder = box
-        q.beginSheetModal(for: window) { [weak self] r in
-            guard r == .alertFirstButtonReturn, let self else { return }
-            strip.say("Backing up for the first time.")
-            save()
-            backup.link(box.stringValue) { [weak self] why in self?.strip.say(why.map { "Nothing was set up: \($0)" } ?? "Your notes are backed up. It goes on by itself from here.") }
+        guard let backup, window.attachedSheet == nil else { return }
+        let pane = Setup(), sheet = Sheeted(contentRect: NSRect(origin: .zero, size: Setup.size), styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.contentView = pane
+        sheet.backgroundColor = Ink.ground
+        sheet.isReleasedWhenClosed = false
+        pane.onLink = { [weak self] address, then in
+            self?.save()
+            backup.link(address, then: then)
         }
+        pane.onEnd = { [weak self, weak sheet] done in
+            guard let self, let sheet else { return }
+            window.endSheet(sheet)
+            if done { strip.say("Your notes are backed up. It goes on by itself from here.") }
+        }
+        window.beginSheet(sheet)
+        pane.start()
     }
+
+    /// A window without a title that can still be typed into.
+    private final class Sheeted: NSWindow { override var canBecomeKey: Bool { true } }
 
     // MARK: Secrets
 
@@ -77,19 +81,26 @@ extension App {
     }
 
     private func offer(_ found: [Secrets.Found]) {
-        guard let f = found.first(where: { !left.contains(editor.text.substring(with: $0.range)) }) else { strip.over(.secret); return }
+        let open = found.filter { !left.contains(editor.text.substring(with: $0.range)) }
+        editor.flag(open.map { editor.text.substring(with: $0.range) })
+        guard let f = open.first else { strip.over(.secret); return }
         let words = editor.text.substring(with: f.range)
-        strip.say("\(Secrets.hint(words)) looks like a secret. Until it is put away, this note is not backed up.", ("keep it in keychain", { [weak self] in
-            guard let self else { return }
-            let r = editor.text.range(of: words)
-            if r.location != NSNotFound { putAway(r, f.name) }
-        }), or: ("not a secret", { [weak self] in
-            Secrets.allow(words)
-            self?.lookForSecrets()
-            self?.backup?.touch()
-        }), about: .secret)
-        // It is offered once, and again from the side when the backup is held up.
-        left.insert(words)
+        let why = backup?.status.linked == true ? "This note is not backed up until you decide." : "The Keychain can keep it, and the note only its name."
+        strip.ask(.secret, "\(Secrets.hint(words)) looks like a secret\(open.count > 1 ? ", and \(open.count - 1) more" : ""). \(why)", [
+            ("keep it in keychain", { [weak self] in
+                guard let self else { return }
+                let r = editor.text.range(of: words)
+                if r.location != NSNotFound { putAway(r, f.name) } else { lookForSecrets() }
+            }),
+            ("not a secret", { [weak self] in
+                guard let self else { return }
+                Secrets.allow(words)
+                lookForSecrets()
+                backup?.touch()
+                strip.say("\(Secrets.hint(words)) counts as plain text from now on.", ("undo", { [weak self] in Secrets.deny(words); self?.lookForSecrets(); self?.backup?.touch() }))
+            }),
+            // It is offered again when the app is opened the next time, and from the side when the backup is held up.
+            ("decide later", { [weak self] in self?.left.insert(words); self?.lookForSecrets() })])
     }
 
     @objc func hideSelection(_ s: Any?) {
@@ -102,7 +113,7 @@ extension App {
     func putAway(_ r: NSRange, _ kind: String) {
         let words = editor.text.substring(with: r)
         guard !words.allSatisfy(\.isWhitespace), !words.contains("{{secret:") else { return }
-        let name = Secrets.name(kind)
+        let name = Secrets.name(kind, in: title(of: words))
         if let why = safe.keep(name, words) { strip.say("The Keychain did not take it, so the note is as it was: \(why)"); return }
         guard safe.read(name) == words else { strip.say("The Keychain did not give it back, so the note is as it was."); return }
         let places = Secrets.places(of: words, chosen: r, in: editor.string)
@@ -117,11 +128,30 @@ extension App {
         }
         // And when it did not, the note is still written now, and not only once the typing pauses.
         save()
-        strip.say("It is in the Keychain of this Mac now, as \(name). The note only holds the name\(places.count > 1 ? ", in \(places.count) places" : "").")
-        guard let id = now, let file = store.url(id)?.lastPathComponent else { return }
+        guard let id = now else { return }
+        strip.say("It is in the Keychain of this Mac now. The note only holds its name\(places.count > 1 ? ", in \(places.count) places" : ""). Press the name to copy or see it.", ("undo", { [weak self] in self?.bringOut(name, words, id) }), about: .page)
+        guard let file = store.url(id)?.lastPathComponent else { return }
         backup?.knew(words, in: file) { [weak self] yes in
             if yes { self?.strip.say("An earlier version of this note, with the secret in it, is in the backup already and stays in its history. Change that password or key where it is used.") }
         }
+        lookForSecrets()
+    }
+
+    /// What the name of a secret may say about where it is from: the title, unless the secret stands in it.
+    private func title(of words: String) -> String { facts.title.isEmpty ? "" : Secrets.places(of: words, chosen: NSRange(location: 0, length: 0), in: facts.title).contains { $0.length > 0 } ? "" : facts.title }
+
+    /// Puts the letters back where their name stands. They stay in the Keychain as well, where nobody has to look for them.
+    private func bringOut(_ name: String, _ words: String, _ id: UInt32) {
+        guard now == id, editor.isEditable else { return }
+        left.insert(words)
+        editor.steady {
+            while true {
+                let r = editor.text.range(of: Secrets.mark(name))
+                guard r.location != NSNotFound else { return }
+                editor.put(words, in: r, name: "Show Secret")
+            }
+        }
+        save()
         lookForSecrets()
     }
 

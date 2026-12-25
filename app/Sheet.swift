@@ -63,7 +63,8 @@ struct Sheet {
 
     private static func ink(_ n: Int) -> CGColor { CGColor(srgbRed: CGFloat(n >> 16) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1) }
     /// Text, web address, link, found link, link to no note, mistake, source, marks, secret.
-    private static let tones: [CGColor] = [0xE4E4E4, 0xFF9AA8, 0xFF4057, 0xE4E4E4, 0xA2A2A2, 0xFF4057, 0xF54860, 0x808080, 0xFF9AA8].map(ink)
+    private static let tones: [CGColor] = [0xE4E4E4, 0xFF9AA8, 0xFF4057, 0xE4E4E4, 0xA2A2A2, 0xFF4057, 0xA2A2A2, 0x808080, 0xFF9AA8].map(ink)
+    private static let edge = ink(0x606060)
     private static let black = CGColor(gray: 0, alpha: 1)
 
     /// Draws the page into a context whose origin is the page's top left corner, y up, in TeX points.
@@ -93,10 +94,13 @@ struct Sheet {
             frame()
         }
         guard look == .screen else { return }
-        // A title that was found in the text gets a dotted line below.
-        c.setStrokeColor(Sheet.tones[2])
+        // A dark picture has an edge on the dark ground.
+        c.setStrokeColor(Sheet.edge)
+        c.setLineWidth(0.6)
+        for q in pictures { c.stroke(CGRect(x: q.box.minX, y: -q.box.maxY, width: q.box.width, height: q.box.height)) }
+        // A title that was found in the text gets a thin grey line below; red is for the links that were written.
+        c.setStrokeColor(Sheet.tones[7])
         c.setLineWidth(0.5)
-        c.setLineDash(phase: 0, lengths: [1, 1.6])
         for r in runs where r.tone == 3 {
             guard let a = r.places.first, let b = r.places.last else { continue }
             c.move(to: CGPoint(x: a.x, y: a.y - 2)); c.addLine(to: CGPoint(x: b.x + CGFloat(r.size) * 0.45, y: a.y - 2))

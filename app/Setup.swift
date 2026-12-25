@@ -1,0 +1,93 @@
+import AppKit
+
+/// The sheet that sets up the backup: what to do, in order, and what will be sent where. It stays until the first
+/// backup went through, so that what is wrong is said next to the address.
+final class Setup: Pane, NSTextFieldDelegate {
+    /// Tries an address, and answers why it does not work.
+    var onLink: ((String, @escaping (String?) -> Void) -> Void)?
+    var onEnd: ((_ done: Bool) -> Void)?
+    static let size = NSSize(width: 560, height: 408)
+
+    private let box = NSTextField()
+    private let says = Label("", Ink.dim, Face.plain(12))
+    private lazy var site = Press("open github", nil, .boxed, tip: "Opens the page for a new repository in your browser") { NSWorkspace.shared.open(URL(string: "https://github.com/new")!) }
+    private lazy var go = Press("back up", nil, .main) { [weak self] in self?.send() }
+    private lazy var no = Press("cancel", nil, .boxed) { [weak self] in self?.onEnd?(false) }
+    private var busy = false
+
+    init() {
+        super.init(frame: NSRect(origin: .zero, size: Setup.size))
+        box.isBezeled = false; box.isBordered = false; box.drawsBackground = false; box.focusRingType = .none
+        box.font = Face.plain(13); box.textColor = Ink.white; box.cell?.isScrollable = true; box.cell?.usesSingleLineMode = true
+        box.placeholderAttributedString = "git@github.com:you/notes.git".ink(Ink.faint, Face.plain(13))
+        box.setAccessibilityLabel("SSH address of the repository")
+        box.delegate = self
+        says.lineBreakMode = .byWordWrapping; says.maximumNumberOfLines = 0
+        for v in [site, box, says, go, no] { addSubview(v) }
+        go.isEnabled = false
+        place = { [weak self] _, s in self?.lay(s) }
+        paint = { s in
+            func text(_ t: String, _ c: NSColor, _ y: CGFloat, _ x: CGFloat = 54, _ f: NSFont = Face.plain(13), h: CGFloat = 40) { t.ink(c, f).draw(with: CGRect(x: x, y: y, width: s.width - x - 28, height: h), options: .usesLineFragmentOrigin) }
+            text("Back up notes", Ink.white, 24, 28, Face.bold(17))
+            text("All notes and their pictures go to a git repository of yours, every hour and when Galley quits. Whoever can read the repository can read your notes.", Ink.body, 56, 28, h: 60)
+            for (n, y) in [("1", CGFloat(122)), ("2", 176), ("3", 262)] { text(n, Ink.red, y, 28, Face.bold(13)) }
+            text("Make an empty repository, and make it private.", Ink.body, 122)
+            text("Paste its SSH address.", Ink.body, 176)
+            text("Press back up. The first one goes right away.", Ink.body, 262)
+            Ink.field.setFill(); CGRect(x: 54, y: 200, width: s.width - 82, height: 32).fill()
+            Ink.edge.setStroke(); NSBezierPath(rect: CGRect(x: 54.5, y: 200.5, width: s.width - 83, height: 31)).stroke()
+            Icon.lock.draw(in: CGRect(x: 28, y: 299, width: 13, height: 13), .near)
+            text("A note that seems to hold a password or a key is never sent.", Ink.dim, 297, 54)
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func lay(_ s: CGSize) {
+        let w = site.intrinsicContentSize.width
+        site.frame = CGRect(x: 54, y: 142, width: w, height: 28)
+        box.frame = CGRect(x: 64, y: 207, width: s.width - 102, height: 19)
+        says.frame = CGRect(x: 54, y: 236, width: s.width - 82, height: 20)
+        let g = go.intrinsicContentSize, n = no.intrinsicContentSize
+        go.frame = CGRect(x: s.width - 28 - g.width, y: s.height - 52, width: g.width, height: 28)
+        no.frame = CGRect(x: go.frame.minX - 10 - n.width, y: s.height - 52, width: n.width, height: 28)
+    }
+
+    func start() { window?.makeFirstResponder(box) }
+
+    /// What is wrong with an address, as far as its shape tells. An empty one is only not there yet.
+    static func wrong(_ a: String) -> String? {
+        if a.isEmpty { return "" }
+        if a.range(of: #"^https?://"#, options: .regularExpression) != nil { return "This is the web address. The SSH one starts with git@." }
+        if a.range(of: #"^([\w.-]+@[\w.-]+:|ssh://[\w.-]+@[\w.:-]+/|/|file:///)[\w./~-]+$"#, options: .regularExpression) == nil { return "An SSH address looks like git@github.com:you/notes.git" }
+        return nil
+    }
+
+    private var address: String { box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    func controlTextDidChange(_ n: Notification) {
+        let w = Setup.wrong(address)
+        go.isEnabled = w == nil && !busy
+        say(w ?? "", bad: true)
+    }
+    private func say(_ s: String, bad: Bool) { says.stringValue = s; says.toolTip = s; says.textColor = bad ? Ink.red : Ink.dim }
+
+    private func send() {
+        guard Setup.wrong(address) == nil, !busy else { return }
+        busy = true
+        go.isEnabled = false; box.isEditable = false
+        say("Backing up for the first time.", bad: false)
+        onLink?(address) { [weak self] why in
+            guard let self else { return }
+            busy = false
+            box.isEditable = true
+            guard let why else { onEnd?(true); return }
+            go.isEnabled = true
+            say(why, bad: true)
+        }
+    }
+
+    func control(_ c: NSControl, textView: NSTextView, doCommandBy s: Selector) -> Bool {
+        if s == #selector(cancelOperation(_:)) { onEnd?(false); return true }
+        if s == #selector(insertNewline(_:)) { send(); return true }
+        return false
+    }
+}

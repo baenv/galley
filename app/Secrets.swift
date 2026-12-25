@@ -85,13 +85,20 @@ enum Secrets {
     /// Whether the name of a file seems to hold a secret. A title loses its colon when it becomes a name.
     static func named(_ name: String) -> Bool { !find(name).isEmpty || !find(name.replacingOccurrences(of: "- ", with: ": ")).isEmpty }
 
-    /// A new name for a secret. Another Mac may have the same kind already, so the kind alone will not do.
-    /// Letters only, as a name with digits after "password" would look like a password.
-    static func name(_ kind: String) -> String { kind + "-" + String((0..<4).map { _ in "bcdfghjkmnpqrstvwxz".randomElement()! }) }
+    /// A new name for a secret, from the note it is in and what it is: "lab-server-password-kxwq". Another Mac may
+    /// have the same already, so that alone will not do. Letters only, as a name with digits after "password" would
+    /// look like a password.
+    static func name(_ kind: String, in title: String = "") -> String {
+        let plain = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).replacingOccurrences(of: "\u{111}", with: "d")
+        let words = plain.split(whereSeparator: \.isWhitespace).filter { !$0.contains(where: \.isNumber) }.map { $0.filter { $0.isASCII && $0.isLetter }.lowercased() }.filter { $0.count > 1 && $0.count < 16 && $0 != kind }
+        return (words.prefix(2) + [kind, String((0..<4).map { _ in "bcdfghjkmnpqrstvwxz".randomElement()! })]).joined(separator: "-")
+    }
 
     private static func print(_ w: String) -> String { SHA256.hash(data: Data(w.utf8)).map { String(format: "%02x", $0) }.joined() }
     /// Remembers that these letters are no secret, by their hash.
     static func allow(_ w: String) { UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: "notSecret") ?? []) + [print(w)], forKey: "notSecret") }
+
+    static func deny(_ w: String) { UserDefaults.standard.set((UserDefaults.standard.stringArray(forKey: "notSecret") ?? []).filter { $0 != print(w) }, forKey: "notSecret") }
 
     /// Where a secret stands: where it was chosen, and wherever else it is a word of its own. A short word of
     /// letters only is left alone elsewhere, and so are names of secrets.

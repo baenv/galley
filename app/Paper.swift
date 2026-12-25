@@ -38,6 +38,10 @@ final class Paper: NSScrollView {
     required init?(coder: NSCoder) { fatalError() }
 
     private var scale: CGFloat { min(1.6 * zoom, max(0.5, (bounds.width - 40) / (Paper.wide + Paper.side))) }
+    /// The narrowest pane in which the type is 13 points.
+    static let least: CGFloat = (wide + side) * 1.3 + 40
+    /// Where the text starts in the pane, and how wide it is.
+    var column: (x: CGFloat, width: CGFloat) { let w = Paper.wide * scale; return (((bounds.width - w) / 2).rounded(), w.rounded()) }
     private var origin: CGFloat { ((table.bounds.width - Paper.wide * scale) / 2).rounded() }
 
     override func setFrameSize(_ s: NSSize) { let old = frame.size; super.setFrameSize(s); if old != s { arrange(keep: true) } }

@@ -8,6 +8,8 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         case hit(Shelf.Hit)
         case near(Shelf.Near, Icon, String?)
         case say(String)
+        /// Something to press that is no note.
+        case act(String, Icon, () -> Void)
         var id: UInt32? { switch self { case .note(let i, _, _, _): return i; case .hit(let h): return h.id; case .near(let n, _, _): return n.id; default: return nil } }
     }
 
@@ -85,13 +87,27 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     func focus() { window?.makeFirstResponder(table) }
     var height: CGFloat { rows.reduce(0) { $0 + tall($1) } }
 
+    /// As much of `most` as whole rows fill, so that no line is cut through and no heading stands last.
+    func whole(_ most: CGFloat) -> CGFloat {
+        if plain { return min(34 + CGFloat(rows.count - 1) * 30, 34 + max(0, ((most - 34) / 30).rounded(.down)) * 30) }
+        var all: CGFloat = 0, good: CGFloat = 0
+        for r in rows {
+            all += tall(r)
+            if all > most { break }
+            if case .head = r { continue }
+            good = all
+        }
+        return good
+    }
+
     private func tall(_ r: Row) -> CGFloat {
         switch r {
         case .head: return 34
         case .note: return 30
         case .hit(let h): return h.snippet.isEmpty ? 30 : 66
         case .near(_, _, let why): return why == nil ? 26 : 42
-        case .say(let s): return ceil(s.ink(Ink.faint, Face.plain(12)).boundingRect(with: CGSize(width: max(60, bounds.width - 40), height: 400), options: .usesLineFragmentOrigin).height) + 14
+        case .act: return 30
+        case .say(let s): return ceil(s.ink(Ink.dim, Face.plain(12)).boundingRect(with: CGSize(width: max(60, bounds.width - 40), height: 400), options: .usesLineFragmentOrigin).height) + 14
         }
     }
 
@@ -106,7 +122,10 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         onPick?(id)
     }
 
-    @objc private func clicked() { if !keeps || rows.indices.contains(table.clickedRow) && rows[table.clickedRow].id == chosen, rows.indices.contains(table.clickedRow), let id = rows[table.clickedRow].id { onPick?(id) } }
+    @objc private func clicked() {
+        if rows.indices.contains(table.clickedRow), case .act(_, _, let does) = rows[table.clickedRow] { does(); return }
+        if !keeps || rows.indices.contains(table.clickedRow) && rows[table.clickedRow].id == chosen, rows.indices.contains(table.clickedRow), let id = rows[table.clickedRow].id { onPick?(id) }
+    }
     fileprivate func enter() { if table.selectedRow >= 0, let id = rows[table.selectedRow].id { onPick?(id) } }
 
     private final class Bare: NSTableRowView { override func drawBackground(in r: NSRect) {}; override func drawSelection(in r: NSRect) {} }
@@ -129,19 +148,22 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             (self.row, self.chosen) = (row, chosen)
             super.init(frame: .zero)
             setAccessibilityElement(true)
-            setAccessibilityRole(row.id == nil ? .staticText : .button)
+            var acts = row.id != nil
+            if case .act = row { acts = true }
+            setAccessibilityRole(acts ? .button : .staticText)
             switch row {
             case .head(let s, let n): setAccessibilityLabel("\(s), \(n)")
             case .note(_, let t, let w, _): setAccessibilityLabel("\(t), \(w)"); toolTip = t
             case .hit(let h): setAccessibilityLabel("\(h.title). \(h.snippet)")
             case .near(let n, _, let why): setAccessibilityLabel(why.map { "\(n.title), \($0)" } ?? n.title); toolTip = n.title
-            case .say(let s): setAccessibilityLabel(s)
+            case .say(let s), .act(let s, _, _): setAccessibilityLabel(s)
             }
-            if row.id != nil { addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)) }
+            if acts { addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)) }
         }
         required init?(coder: NSCoder) { fatalError() }
 
         override var isFlipped: Bool { true }
+        override func accessibilityPerformPress() -> Bool { if case .act(_, _, let does) = row { does(); return true }; return super.accessibilityPerformPress() }
         override func mouseEntered(with e: NSEvent) { near = true }
         override func mouseExited(with e: NSEvent) { near = false }
 
@@ -158,9 +180,9 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             case .note(_, let title, let when, let far):
                 let t = when.ink(far ? Ink.red : Ink.faint, Face.plain(11)), tw = t.size().width
                 t.draw(at: CGPoint(x: w - right - tw, y: 9))
-                title.ink(ink, Face.plain(13)).draw(with: CGRect(x: left, y: 7, width: w - left - right - tw - 10, height: 18), options: cut)
+                title.name(ink, Face.plain(13)).draw(in: CGRect(x: left, y: 7, width: w - left - right - tw - 10, height: 18))
             case .hit(let h):
-                h.title.ink(chosen || near ? Ink.white : Ink.body, Face.plain(13)).draw(with: CGRect(x: left, y: 7, width: w - left - right, height: 18), options: cut)
+                h.title.name(chosen || near ? Ink.white : Ink.body, Face.plain(13)).draw(in: CGRect(x: left, y: 7, width: w - left - right, height: 18))
                 let s = NSMutableAttributedString(attributedString: h.snippet.ink(Ink.faint, Face.plain(11)))
                 let chars = Array(h.snippet)
                 for k in stride(from: 0, to: h.marks.count - 1, by: 2) where h.marks[k] < h.marks[k + 1] && h.marks[k + 1] <= chars.count {
@@ -170,10 +192,13 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
                 s.draw(with: CGRect(x: left, y: 26, width: w - left - right, height: 34), options: cut)
             case .near(let n, let icon, let why):
                 icon.draw(in: CGRect(x: 20, y: 7, width: 13, height: 13), near ? .wet : .dry)
-                n.title.ink(near ? Ink.white : Ink.dim, Face.plain(12)).draw(with: CGRect(x: left + 9, y: 5, width: w - 9 - left - right, height: 18), options: cut)
+                n.title.name(near ? Ink.white : Ink.dim, Face.plain(12)).draw(in: CGRect(x: left + 9, y: 5, width: w - 9 - left - right, height: 18))
                 if let why { why.ink(Ink.faint, Face.plain(11)).draw(with: CGRect(x: left + 9, y: 21, width: w - 9 - left - right, height: 16), options: cut) }
+            case .act(let s, let icon, _):
+                icon.draw(in: CGRect(x: 20, y: 8, width: 13, height: 13), .wet)
+                s.name(near ? Ink.white : Ink.body, Face.plain(12)).draw(in: CGRect(x: left + 9, y: 7, width: w - 9 - left - right, height: 18))
             case .say(let s):
-                s.ink(Ink.faint, Face.plain(12)).draw(with: CGRect(x: 20, y: 4, width: w - 40, height: bounds.height), options: [.usesLineFragmentOrigin])
+                s.ink(Ink.dim, Face.plain(12)).draw(with: CGRect(x: 20, y: 4, width: w - 40, height: bounds.height), options: [.usesLineFragmentOrigin])
             }
         }
 
@@ -194,9 +219,17 @@ final class Box: NSTextField, NSTextFieldDelegate {
     var onEnter: (() -> Void)?, onLeave: (() -> Void)?
     var busy = false { didSet { needsDisplay = true } }
     private let hint: String, icon: Icon
+    /// What it says while it is empty, the longest that fits.
+    var holders: [String] { didSet { hold() } }
+    private func hold() {
+        let room = bounds.width - (bounds.width < 190 ? 42 : 70)
+        let s = holders.first { $0.ink(Ink.dim, Face.plain(13)).size().width <= room } ?? holders.last ?? ""
+        if placeholderAttributedString?.string != s { placeholderAttributedString = s.ink(Ink.dim, Face.plain(13)) }
+    }
+    override func setFrameSize(_ s: NSSize) { super.setFrameSize(s); hold() }
 
     init(_ holder: String, hint: String, icon: Icon = .lens) {
-        (self.hint, self.icon) = (hint, icon)
+        (self.hint, self.icon, holders) = (hint, icon, [holder])
         super.init(frame: .zero)
         isBezeled = false; isBordered = false; drawsBackground = false; focusRingType = .none
         font = Face.plain(13); textColor = Ink.white
@@ -218,14 +251,20 @@ final class Box: NSTextField, NSTextFieldDelegate {
         (currentEditor() == nil ? Ink.edge : Ink.dim).setStroke()
         NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
         icon.draw(in: CGRect(x: 9, y: (bounds.height - 13) / 2, width: 13, height: 13), !busy && currentEditor() == nil && stringValue.isEmpty ? .dry : .wet)
-        let t = (stringValue.isEmpty ? hint : "esc").ink(Ink.faint, Face.plain(11))
-        t.draw(at: CGPoint(x: bounds.width - t.size().width - 9, y: (bounds.height - t.size().height) / 2))
+        if stringValue.isEmpty, bounds.width < 190 {} else if stringValue.isEmpty {
+            let t = hint.ink(Ink.faint, Face.plain(11))
+            t.draw(at: CGPoint(x: bounds.width - t.size().width - 9, y: (bounds.height - t.size().height) / 2))
+        } else { Icon.cross.draw(in: CGRect(x: bounds.width - 22, y: (bounds.height - 13) / 2, width: 13, height: 13), .near) }
         super.draw(dirty)
     }
 
     func controlTextDidChange(_ n: Notification) { needsDisplay = true; onWords?(stringValue) }
     func controlTextDidEndEditing(_ n: Notification) { needsDisplay = true }
     override func becomeFirstResponder() -> Bool { let ok = super.becomeFirstResponder(); (currentEditor() as? NSTextView)?.insertionPointColor = Ink.red; needsDisplay = true; return ok }
+    /// The cross empties it.
+    private func onCross(_ e: NSEvent) -> Bool { !stringValue.isEmpty && convert(e.locationInWindow, from: nil).x > bounds.width - 32 }
+    override func mouseDown(with e: NSEvent) { if onCross(e) { abortEditing(); clear() } else { super.mouseDown(with: e) } }
+    override func resetCursorRects() { super.resetCursorRects(); if !stringValue.isEmpty { addCursorRect(NSRect(x: bounds.width - 32, y: 0, width: 32, height: bounds.height), cursor: .pointingHand) } }
     func clear() { stringValue = ""; needsDisplay = true; onWords?("") }
 
     func control(_ c: NSControl, textView: NSTextView, doCommandBy s: Selector) -> Bool {

@@ -163,7 +163,10 @@ enum Wordmark {
 
 /// The head of the sidebar: the stain, never quite still, and over it the name, which bleeds slowly.
 final class Masthead: NSView {
-    static let size: CGFloat = 44, feet: CGFloat = 78, floor: CGFloat = 34
+    /// How large the name is, where its feet stand, and how far the blood falls.
+    fileprivate struct Cut { var size: CGFloat = 44, feet: CGFloat = 78, floor: CGFloat = 34 }
+    /// For a low window.
+    var small = false { didSet { if small != oldValue { let c = small ? Cut(size: 26, feet: 58, floor: 12) : Cut(); name.cut = c; letters.cut = c; needsLayout = true } } }
     private let name = Name(), ground = Ground(), letters = Letters()
     private var timer: Timer?, seen: [NSObjectProtocol] = []
     private var beat = 0
@@ -179,7 +182,7 @@ final class Masthead: NSView {
     override func layout() {
         super.layout()
         ground.frame = bounds
-        name.frame = CGRect(x: 0, y: 0, width: bounds.width, height: Masthead.feet + Masthead.floor)
+        name.frame = CGRect(x: 0, y: 0, width: bounds.width, height: name.cut.feet + name.cut.floor)
         letters.frame = name.frame
     }
 
@@ -218,19 +221,21 @@ final class Masthead: NSView {
     }
 
     private final class Name: NSView {
+        var cut = Cut() { didSet { needsDisplay = true } }
         var beat = 0 { didSet { if Wordmark.wounds.contains(where: { (beat + $0.late) % Wordmark.period <= Wordmark.gathers + 27 }) { needsDisplay = true } } }
         override var isFlipped: Bool { true }
         override func hitTest(_ p: NSPoint) -> NSView? { nil }
         override func draw(_ r: NSRect) {
-            let s = Masthead.size
-            for w in Wordmark.wounds { Wordmark.trickle((beat + w.late) % Wordmark.period, x: 18 + s * w.x, y: Masthead.feet - s * 0.03, size: s, floor: Masthead.floor) }
+            let s = cut.size
+            for w in Wordmark.wounds { Wordmark.trickle((beat + w.late) % Wordmark.period, x: 18 + s * w.x, y: cut.feet - s * 0.03, size: s, floor: cut.floor) }
         }
     }
 
     /// The letters stand still over what runs from them, so they are drawn once.
     private final class Letters: NSView {
+        var cut = Cut() { didSet { needsDisplay = true } }
         override var isFlipped: Bool { true }
         override func hitTest(_ p: NSPoint) -> NSView? { nil }
-        override func draw(_ r: NSRect) { Wordmark.draw(at: CGPoint(x: 18, y: Masthead.feet), size: Masthead.size) }
+        override func draw(_ r: NSRect) { Wordmark.draw(at: CGPoint(x: 18, y: cut.feet), size: cut.size) }
     }
 }

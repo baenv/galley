@@ -17,7 +17,7 @@ setenv("GALLEY_FOLDER", notes.path, 1)
 setenv("GALLEY_HISTORY", root.appendingPathComponent("history.git").path, 1)
 setenv("GALLEY_CLAUDE", here.appendingPathComponent("tools/apptest/claude.py").path, 1)
 setenv("GALLEY_SAW", root.appendingPathComponent("saw").path, 1)
-for k in ["claude", "types", "suggests", "open", "notSecret"] { UserDefaults.standard.removeObject(forKey: k) }
+for k in ["claude", "types", "suggests", "open", "notSecret", "hidden"] { UserDefaults.standard.removeObject(forKey: k) }
 UserDefaults.standard.set(false, forKey: "suggests")
 Type.folder = here.appendingPathComponent("fonts")
 Face.load(Type.folder)
@@ -84,12 +84,14 @@ app.search.stringValue = "heat eq"; app.find("heat eq"); wait(0.6); shot("search
 app.search.stringValue = "entropy"; app.find("entropy"); wait(0.6); shot("search-finds-nothing")
 app.search.stringValue = ""; app.find(""); wait(0.3)
 _ = ask("find duplicates"); shot("duplicates")
-_ = ask("combine my notes about heat"); wait(0.4); shot("combined")
+let mix = ask("combine my notes about heat"); shot("which-to-combine")
+let ticked = mix.choices[0].picked.sorted(); mix.choices[0].sent = true; mix.choices[0].then(ticked); until("one note of many") { mix.stage == .done && !mix.asks }; wait(0.5); shot("combined")
 until("the stand-in for Claude") { app.hasClaude }
 open("The Heat Equation")
 let t = ask("write a summary of heat"); shot("may-claude-read-this")
-t.choices[0].picked = [1]; t.choices[0].sent = true; t.choices[0].then([1]); wait(0.5); shot("claude-at-work")
+t.choices[0].picked = [0]; t.choices[0].sent = true; t.choices[0].then([0]); wait(0.5); shot("claude-at-work")
 until("Claude's answer") { t.stage == .done }; wait(0.6); shot("claude-is-done")
+if let d = t.diffs.first(where: { !$0.was.isEmpty }) { app.see(d); wait(0.3); shot("what-claude-changed"); app.endCompare() }
 quiet()
 let dots = NSImage(contentsOf: here.appendingPathComponent("out/app-welcome.png")).flatMap { $0.tiffRepresentation }.flatMap(NSBitmapImageRep.init(data:))
 if let png = dots?.representation(using: .png, properties: [:]) {
@@ -116,11 +118,12 @@ quiet()
 
 /// A sheet over the window is a window of its own.
 app.setUpBackup(nil); wait(0.6)
-if let q = app.window.attachedSheet { q.contentView.map { shot("backup-dialog", $0) }; app.window.endSheet(q, returnCode: .alertSecondButtonReturn); wait(0.3) } else { print("no dialog") }
+if let q = app.window.attachedSheet { q.contentView.map { shot("backup-dialog", $0) }; (q.contentView as? Setup)?.onEnd?(false); wait(0.3) } else { print("no dialog") }
 
 open("Lecture 6 Conduction"); top()
 app.toggleSide(nil); wait(0.3); shot("notes-hidden"); app.toggleSide(nil); wait(0.2)
 app.window.setContentSize(NSSize(width: 720, height: 480)); wait(0.4); top(); shot("smallest-window")
+app.toggleSide(nil); wait(0.4); shot("smallest-window-with-notes")
 app.window.setContentSize(NSSize(width: 1160, height: 860)); wait(0.3)
 
 open("Lecture 7 Diffusion")
@@ -133,6 +136,6 @@ if let p = whole?.page(at: 0) {
 }
 app.window.setContentSize(NSSize(width: 1160, height: 860))
 for u in try disk.contentsOfDirectory(at: notes, includingPropertiesForKeys: nil) { try disk.removeItem(at: u) }
-until("an empty folder") { app.store.notes.isEmpty && app.now == nil }; wait(0.5); shot("no-notes")
+until("an empty folder") { app.store.notes.isEmpty && app.now == nil }; wait(0.5); shot("folder-was-emptied")
 try? disk.removeItem(at: root)
 exit(0)

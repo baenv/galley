@@ -147,9 +147,9 @@ final class Store {
     struct Copy { let file: String, text: String }
     /// Copies every note that is here into a new folder, as Markdown, and tells what each copy is called.
     /// Notes that `keeps` says yes to stay out of it.
-    func copies(to dir: URL, keeps: @escaping (_ name: String, _ text: String) -> Bool = { _, _ in false }, then: @escaping ([UInt32: Copy]?) -> Void) {
+    func copies(to dir: URL, only: UInt32? = nil, keeps: @escaping (_ name: String, _ text: String) -> Bool = { _, _ in false }, then: @escaping ([UInt32: Copy]?) -> Void) {
         work.async {
-            let all = self.files.all.compactMap { id, f in f.pending ? nil : f.url.flatMap { u in self.load(u).map { (id, Store.stem(u), $0.text) } } }
+            let all = self.files.all.compactMap { id, f in f.pending || only != nil && only != id ? nil : f.url.flatMap { u in self.load(u).map { (id, Store.stem(u), $0.text) } } }
             // Looking through the texts holds up no save.
             DispatchQueue.global(qos: .userInitiated).async {
             var out: [UInt32: Copy] = [:], taken: Set<String> = []
@@ -163,6 +163,18 @@ final class Store {
                 }
             } catch { out = [:]; DispatchQueue.main.async { then(nil) }; return }
             DispatchQueue.main.async { then(out) }
+            }
+        }
+    }
+
+    /// Which notes `copies` would copy, and which it would keep back.
+    func count(keeps: @escaping (_ name: String, _ text: String) -> Bool, then: @escaping (_ sent: Set<UInt32>, _ held: [UInt32]) -> Void) {
+        work.async {
+            let all = self.files.all.compactMap { id, f in f.pending ? nil : f.url.flatMap { u in self.load(u).map { (id, Store.stem(u), $0.text) } } }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let held = all.filter { keeps($0.1, $0.2) }.map(\.0).sorted()
+                let sent = Set(all.map(\.0)).subtracting(held)
+                DispatchQueue.main.async { then(sent, held) }
             }
         }
     }

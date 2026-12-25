@@ -88,7 +88,7 @@ private final class Ground {
 /// what is missing or damaged is made again from the notes.
 final class Shelf {
     struct Title: Equatable { let id: UInt32, title: String, spoken: Bool }
-    struct Hit: Decodable { let id: UInt32, title: String; var snippet = "", marks: [Int] = []; private enum CodingKeys: CodingKey { case id, title } }
+    struct Hit: Decodable { let id: UInt32; var title: String, snippet = "", marks: [Int] = []; private enum CodingKeys: CodingKey { case id, title } }
     struct Near: Decodable, Equatable { let id: UInt32, title: String, why: String }
     /// What a request asks for, and the notes it is about.
     struct Wish: Decodable { struct Note: Decodable { let id: UInt32, title: String }; var kind = "other", about = "", notes: [Note] = [] }
@@ -203,9 +203,13 @@ final class Shelf {
             var hits = read(with { a, n, t, tn in q.bytes { galley_index_search(index, a, n, t, tn, $0, $1, 40, every ? 1 : 0) } }, [Hit]())
             struct Cutting: Decodable { var snippet = "", marks: [Int] = [] }
             for i in hits.indices where !every {
-                guard let t = says(hits[i].id) else { continue }
+                guard var t = says(hits[i].id) else { continue }
+                // The title stands above it already.
+                if t.starts(with: Data("# ".utf8)), let end = t.firstIndex(of: 10), t.count - (end - t.startIndex) > 3 { t = Data(t[(end + 1)...]) }
                 let c = read(q.bytes { p, n in t.bytes { galley_index_snippet(index, p, n, $0, $1) } }, Cutting())
-                (hits[i].snippet, hits[i].marks) = (c.snippet, c.marks)
+                // It begins with a word, and the marks move along.
+                let blank = c.snippet.prefix(while: \.isWhitespace).count
+                (hits[i].snippet, hits[i].marks) = (String(c.snippet.dropFirst(blank)), c.marks.map { max(0, $0 - blank) })
             }
             DispatchQueue.main.async { then(hits) }
         }

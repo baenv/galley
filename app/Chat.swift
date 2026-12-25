@@ -3,23 +3,34 @@ import AppKit
 /// One request and what came of it.
 final class Talk {
     enum Stage { case working, done, failed, stopped }
-    /// Something to decide. With `many`, several can be picked, and `go` names the button that sends them.
-    struct Choice { let question: String, options: [(words: String, why: String?)], many: Bool, go: String; var picked: Set<Int> = [], sent = false; let then: ([Int]) -> Void }
+    struct Option { let words: String; var why: String? = nil; var see: (() -> Void)? = nil }
+    /// Something to decide: with a button for each option, or by ticking any number of them, and then `go` names the
+    /// button that sends them.
+    struct Choice { let question: String; var options: [Option], many = false, go: (Int) -> String = { _ in "" }, picked: Set<Int> = [], sent = false; let then: ([Int]) -> Void }
     struct Row { let id: UInt32, title: String, why: String? }
+    /// What a note was and what it is now.
+    struct Diff { let id: UInt32, title: String, was: String, to: String }
 
     let words: String
-    var stage = Stage.working
+    /// The note it was asked about, when the words only say "this".
+    var on: String?
+    var stage = Stage.working { didSet { if stage == .working { began = Date() } } }
+    private(set) var began = Date()
     var step = "reading"
-    /// How full the vein is, 0 to 1.
-    var full: CGFloat = 0.04
+    /// How far it is, 0 to 1, when that is known.
+    var full: CGFloat?
     var answer = ""
     var rows: [Row] = []
     var choices: [Choice] = []
-    /// Titles of the notes that changed.
-    var changed: [String] = []
+    /// Whether nothing has been done yet, because a question comes first.
+    var waits: Bool { stage == .done && asks && choices.contains { !$0.sent } }
+    var asks = false
+    var diffs: [Diff] = []
     var stop: (() -> Void)?
     /// Takes back what was done; tells what it could not take back.
     var undo: ((@escaping (String) -> Void) -> Void)?
+    /// What the button for that says.
+    var undoes = "undo"
     /// What Claude is told of this request later.
     var said: String { ([answer] + choices.map { "asked: \($0.question) (\($0.options.map(\.words).joined(separator: " | ")))" }).filter { !$0.isEmpty }.joined(separator: "\n") }
     init(_ words: String) { self.words = words }
@@ -29,10 +40,13 @@ final class Talk {
 final class Chat: Pane {
     var onAsk: ((String) -> Void)?, onOpen: ((UInt32) -> Void)?
     var onSize: (() -> Void)?, onLeave: (() -> Void)?
-    let box = Box("ask: format, combine, find duplicates, or anything about your notes", hint: "⌘K", icon: .voice)
+    var onSee: ((Talk.Diff) -> Void)?
+    /// Where the text of the page starts and how wide it is: the box stands on the same edges.
+    var column: (x: CGFloat, width: CGFloat) = (28, 400) { didSet { if column != oldValue { needsLayout = true } } }
+    let box = Box("ask about your notes", hint: "⌘K", icon: .voice)
     private(set) var talks: [Talk] = []
-    var open = false { didSet { fold.words = open ? "hide" : "show"; onSize?() } }
-    private lazy var fold = Press("show", nil, .quiet, tip: "Hide or show the answers") { [weak self] in self?.open.toggle() }
+    var open = false { didSet { fold.words = open ? "hide answers" : "show answers"; onSize?() } }
+    private lazy var fold = Press("show answers", nil, .quiet, tip: "Hide or show the answers") { [weak self] in self?.open.toggle() }
     private let scroll = NSScrollView(), list = Rolls()
     private var views: [TalkView] = []
     private static let head: CGFloat = 52
@@ -45,6 +59,7 @@ final class Chat: Pane {
         scroll.scrollerStyle = .overlay
         scroll.scrollerKnobStyle = .light
         for v in [box, fold, scroll] { addSubview(v) }
+        box.holders = ["ask: format, combine, find duplicates, or anything about your notes", "format, combine, or ask about your notes", "ask about your notes"]
         box.onEnter = { [weak self] in
             guard let self else { return }
             let w = box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -59,13 +74,18 @@ final class Chat: Pane {
     required init?(coder: NSCoder) { fatalError() }
 
     /// The room it takes at the foot of a pane this high.
-    func wanted(_ high: CGFloat) -> CGFloat { !open || talks.isEmpty ? Chat.head : Chat.head + min(list.frame.height + 8, max(150, min(360, high * 0.42))) }
+    func wanted(_ high: CGFloat) -> CGFloat { !open || talks.isEmpty ? Chat.head : Chat.head + min(list.frame.height + 8, max(150, asking ? min(560, high * 0.64) : min(360, high * 0.42))) }
+
+    /// Whether the newest request waits for ticks: then its button is in sight with them.
+    private var asking: Bool { talks.last.map { t in t.stage == .done && t.choices.contains { $0.many && !$0.sent } } ?? false }
 
     private func lay(_ s: CGSize) {
         fold.isHidden = talks.isEmpty
-        let f = fold.isHidden ? 0 : fold.intrinsicContentSize.width + 14
-        box.frame = CGRect(x: 28, y: 10, width: max(80, s.width - 56 - f), height: 32)
-        fold.frame = CGRect(x: s.width - 28 - f + 14, y: 14, width: max(0, f - 14), height: 24)
+        let f = fold.isHidden ? 0 : fold.intrinsicContentSize.width
+        // The button stands beside the column when there is room, and takes some of it when there is none.
+        let beside = column.x + column.width + 14 + f <= s.width - 16
+        box.frame = CGRect(x: column.x, y: 10, width: max(80, column.width - (beside || f == 0 ? 0 : f + 14)), height: 32)
+        fold.frame = CGRect(x: box.frame.maxX + 14, y: 14, width: f, height: 24)
         scroll.isHidden = !open || talks.isEmpty
         scroll.frame = CGRect(x: 0, y: Chat.head, width: s.width, height: max(0, s.height - Chat.head))
         pile()
@@ -74,8 +94,8 @@ final class Chat: Pane {
     private func pile() {
         let w = scroll.frame.width
         guard w > 0 else { return }
-        var y: CGFloat = 2
-        for v in views.reversed() { let h = v.fit(w - 56); v.frame = CGRect(x: 28, y: y, width: w - 56, height: h); y += h + 18 }
+        var y: CGFloat = 6
+        for v in views.reversed() { let h = v.fit(column.width); v.frame = CGRect(x: column.x, y: y, width: column.width, height: h); y += h + (v.folded ? 6 : 16) }
         list.setFrameSize(CGSize(width: w, height: y))
     }
 
@@ -84,9 +104,12 @@ final class Chat: Pane {
         let v = TalkView(t)
         v.onOpen = { [weak self] in self?.onOpen?($0) }
         v.onChange = { [weak self] in self?.show(t) }
+        v.onSee = { [weak self] in self?.onSee?($0) }
         views.append(v)
         if views.count > 30 { views.removeFirst().removeFromSuperview(); talks.removeFirst() }
         list.addSubview(v)
+        // Only the newest is open, so that there is one question at a time and one undo close to its answer.
+        for o in views where o !== v { o.last = false; o.build() }
         open = true
         show(t)
         scroll.contentView.scroll(to: .zero)
@@ -110,10 +133,14 @@ final class Chat: Pane {
 /// A request, how it stands, and its answer.
 private final class TalkView: NSView {
     let talk: Talk
-    var onOpen: ((UInt32) -> Void)?, onChange: (() -> Void)?
+    var onOpen: ((UInt32) -> Void)?, onChange: (() -> Void)?, onSee: ((Talk.Diff) -> Void)?
+    /// Whether it is the newest. The others show one line, until they are pressed.
+    var last = true
+    private var wanted = false
+    var folded: Bool { !last && !wanted && talk.stage != .working }
     private let vein: Vein
     private var parts: [(view: NSView, high: (CGFloat) -> CGFloat)] = []
-    private var stage: NSView?, act: Press?
+    private var stage: StageLine?, act: Press?
 
     init(_ t: Talk) { talk = t; vein = Vein(t); super.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError() }
@@ -130,38 +157,56 @@ private final class TalkView: NSView {
     func build() {
         subviews.forEach { $0.removeFromSuperview() }
         parts = []
-        text(talk.words, Ink.white, Face.plain(13), gap: 2)
-        let s = StageLine(talk, vein)
-        act = talk.stage == .working ? talk.stop.map { f in Press("stop", nil, .quiet) { f() } } : talk.undo == nil ? nil : Press("undo", nil, .quiet, tip: "Take back what this did") { [weak self] in self?.back() }
-        act?.lit = true
+        let asked = talk.words + (talk.on.map { " (\($0))" } ?? ""), folded = folded
+        if !folded { text(asked, Ink.white, Face.plain(13), gap: 2) }
+        let s = StageLine(talk, vein, folded ? asked : nil)
+        s.onPress = last ? nil : { [weak self] in guard let self else { return }; wanted.toggle(); onChange?() }
+        act = talk.stage == .working ? talk.stop.map { f in Press("stop", nil, .boxed) { f() } } : talk.undo == nil ? nil : Press(talk.undoes, nil, .quiet, tip: "Take back what this did") { [weak self] in self?.back() }
+        act?.lit = talk.stage != .working
         stage = s
-        vein.onBeat = { [weak s] in s?.needsDisplay = true }
-        parts.append((s, { _ in 24 }))
-        parts.append((vein, { _ in Vein.high }))
-        if !talk.answer.isEmpty { text(talk.answer, talk.stage == .failed ? Ink.rose : Ink.body, Face.plain(13)) }
-        for r in talk.rows { let p = Line(r.title, r.why, .chain) { [weak self] in self?.onOpen?(r.id) }; parts.append((p, p.high)) }
-        for (i, c) in talk.choices.enumerated() { choice(i, c) }
-        if !talk.changed.isEmpty {
-            let n = talk.changed.count
-            text("changed: " + talk.changed.prefix(12).joined(separator: ", ") + (n > 12 ? " and \(n - 12) more" : ""), Ink.faint, Face.plain(12))
-        }
+        vein.onBeat = { [weak self, weak s] in s?.needsDisplay = true; self?.place() }
+        parts.append((s, { _ in 28 }))
+        let busy = talk.stage == .working
+        // It stays in the tree at no height, as it also keeps the time of the drop.
+        parts.append((vein, { _ in busy ? Vein.high : 0 }))
+        vein.isHidden = !busy
+        if !folded { more() }
         for p in parts { addSubview(p.view) }
         if let act { addSubview(act) }
         vein.refresh()
     }
 
+    private func more() {
+        if !talk.answer.isEmpty { text(talk.answer, talk.stage == .failed ? Ink.rose : Ink.body, Face.plain(13)) }
+        for r in talk.rows { let p = Line(r.title, r.why, .page) { [weak self] in self?.onOpen?(r.id) }; parts.append((p, p.high)) }
+        for d in talk.diffs.prefix(6) { let p = Line(d.title, d.was.isEmpty ? "new, press to open it" : "press to see what changed", d.was.isEmpty ? .bone : .eye) { [weak self] in d.was.isEmpty ? self?.onOpen?(d.id) : self?.onSee?(d) }; parts.append((p, p.high)) }
+        if talk.diffs.count > 6 { text("and \(talk.diffs.count - 6) more", Ink.dim, Face.plain(12)) }
+        for (i, c) in talk.choices.enumerated() { choice(i, c) }
+    }
+
     private func choice(_ i: Int, _ c: Talk.Choice) {
-        text(c.question, Ink.white, Face.bold(13), gap: 4)
-        for (k, o) in c.options.enumerated() {
-            let p = Line(o.words, o.why, .heart) { [weak self] in self?.pick(i, k) }
-            p.lit = c.picked.contains(k)
-            p.isEnabled = !c.sent
-            parts.append((p, p.high))
+        text(c.question, c.sent ? Ink.dim : Ink.white, c.sent ? Face.plain(13) : Face.bold(13), gap: 4)
+        if c.sent {
+            let n = c.picked.count
+            if c.many { text("\(n) picked", Ink.dim, Face.plain(12)) } else if let k = c.picked.first, c.options.indices.contains(k) { text(c.options[k].words, Ink.dim, Face.plain(12)) }
+            return
         }
-        guard c.many, !c.sent else { return }
-        let b = Press(c.go, .heart, .boxed) { [weak self] in self?.send(i) }
-        b.isEnabled = !c.picked.isEmpty
-        parts.append((Hold(b), { _ in 40 }))
+        if c.many {
+            for (k, o) in c.options.enumerated() {
+                let on = c.picked.contains(k), p = Line(o.words, o.why, on ? .tick : .box, see: o.see) { [weak self] in self?.pick(i, k) }
+                p.ticks = true
+                p.short = c.options.count > 3
+                p.lit = on
+                parts.append((p, p.high))
+            }
+            let b = Press(c.go(c.picked.count), nil, .main) { [weak self] in self?.send(i) }
+            b.isEnabled = !c.picked.isEmpty
+            parts.append((Hold([b]), { _ in 40 }))
+            return
+        }
+        let all = c.options.enumerated().map { k, o in Press(o.words, nil, k == 0 ? .main : .boxed, tip: o.why) { [weak self] in if let f = o.see { f() } else { self?.pick(i, k) } } }
+        let h = Hold(all)
+        parts.append((h, h.high))
     }
 
     private func pick(_ i: Int, _ k: Int) {
@@ -184,7 +229,7 @@ private final class TalkView: NSView {
         talk.undo = nil
         undo { [weak self] left in
             guard let self else { return }
-            talk.changed = []
+            talk.diffs = []
             talk.answer += (talk.answer.isEmpty ? "" : "\n\n") + (left.isEmpty ? "Undone." : left)
             onChange?()
         }
@@ -194,59 +239,108 @@ private final class TalkView: NSView {
     func fit(_ w: CGFloat) -> CGFloat {
         var y: CGFloat = 0
         for p in parts { let h = p.high(w); p.view.frame = CGRect(x: 0, y: y, width: w, height: h); y += h }
-        if let act, let stage { let a = act.intrinsicContentSize; act.frame = CGRect(x: w - a.width, y: stage.frame.minY, width: a.width, height: 24) }
+        place()
         return y
     }
 
-    /// Keeps a button at its own size at the left of a row.
+    /// The button stands right after the words about how it is.
+    private func place() {
+        guard let act, let stage else { return }
+        let a = act.intrinsicContentSize
+        stage.room = a.width + 16
+        let to = CGRect(x: stage.end + 16, y: stage.frame.minY + (stage.frame.height - a.height) / 2, width: a.width, height: a.height)
+        if act.frame != to { act.frame = to }
+    }
+
+    /// Buttons at their own size, one after the other, on as many rows as they need.
     private final class Hold: NSView {
-        private let b: Press
-        init(_ b: Press) { self.b = b; super.init(frame: .zero); addSubview(b) }
+        private let all: [Press]
+        init(_ b: [Press]) { all = b; super.init(frame: .zero); b.forEach(addSubview) }
         required init?(coder: NSCoder) { fatalError() }
         override var isFlipped: Bool { true }
-        override func layout() { super.layout(); let s = b.intrinsicContentSize; b.frame = CGRect(x: 0, y: 4, width: s.width, height: s.height) }
+        private func lay(_ w: CGFloat, _ each: (Press, CGRect) -> Void) -> CGFloat {
+            var x: CGFloat = 0, y: CGFloat = 4
+            for b in all {
+                let s = b.intrinsicContentSize
+                if x > 0, x + s.width > w { x = 0; y += 36 }
+                each(b, CGRect(x: x, y: y, width: s.width, height: s.height))
+                x += s.width + 10
+            }
+            return y + 36
+        }
+        func high(_ w: CGFloat) -> CGFloat { lay(w) { _, _ in } }
+        override func layout() { super.layout(); _ = lay(bounds.width) { $0.frame = $1 } }
     }
 
     private final class StageLine: NSView {
-        private let talk: Talk, vein: Vein
-        init(_ t: Talk, _ v: Vein) { talk = t; vein = v; super.init(frame: .zero); setAccessibilityElement(true); setAccessibilityRole(.staticText); setAccessibilityLabel(words) }
+        private let talk: Talk, vein: Vein, asked: String?
+        var onPress: (() -> Void)?
+        /// What the button after it takes.
+        var room: CGFloat = 0
+        init(_ t: Talk, _ v: Vein, _ asked: String?) {
+            (talk, vein, self.asked) = (t, v, asked)
+            super.init(frame: .zero)
+            setAccessibilityElement(true); setAccessibilityRole(asked == nil ? .staticText : .button); setAccessibilityLabel((asked.map { $0 + ", " } ?? "") + words)
+            if asked != nil { toolTip = "Show the answer" }
+        }
         required init?(coder: NSCoder) { fatalError() }
         override var isFlipped: Bool { true }
-        private var words: String { switch talk.stage { case .working: return talk.step; case .done: return talk.choices.contains { !$0.sent } ? "your turn" : "done"; case .failed: return "didn't work"; case .stopped: return "stopped" } }
-        override func draw(_ r: NSRect) {
-            let good = talk.stage == .working || talk.stage == .done
-            let b = vein.beat
-            Drop.draw(at: CGPoint(x: 9, y: 12), dots: b.dots, pitch: 1.1, lit: good, hit: b.hit)
-            words.ink(good && talk.stage == .done ? Ink.dim : Ink.red, Face.plain(12)).draw(with: CGRect(x: 26, y: 4, width: bounds.width - 94, height: 17), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        private var words: String {
+            switch talk.stage {
+            case .working: let n = Int(Date().timeIntervalSince(talk.began)); return talk.step + (n < 2 ? "" : n < 60 ? ", \(n) s" : ", \(n / 60) min \(n % 60) s")
+            case .done: return talk.waits ? "nothing done yet, this needs your answer" : "done"
+            case .failed: return "didn't work"
+            case .stopped: return "stopped"
+            }
         }
+        private var state: NSAttributedString { words.ink(talk.stage == .done && !talk.waits ? Ink.dim : Ink.red, Face.plain(12)) }
+        private var head: CGFloat { asked.map { min(bounds.width - 26 - state.size().width - 24 - room, $0.ink(Ink.dim, Face.plain(13)).size().width) + 14 } ?? 0 }
+        /// Where its words end.
+        var end: CGFloat { min(26 + head + ceil(state.size().width), bounds.width - room + 16) }
+        override func draw(_ r: NSRect) {
+            let good = talk.stage == .working || talk.stage == .done, b = vein.beat
+            Drop.draw(at: CGPoint(x: 9, y: 14), dots: b.dots, pitch: 1.1, lit: good, hit: b.hit)
+            if let asked { asked.ink(Ink.dim, Face.plain(13)).draw(with: CGRect(x: 26, y: 5, width: head - 14, height: 18), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine]) }
+            state.draw(with: CGRect(x: 26 + head, y: 6, width: max(0, bounds.width - 26 - head - room), height: 17), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+        override func mouseUp(with e: NSEvent) { onPress?() }
+        override func mouseDown(with e: NSEvent) {}
+        override func accessibilityPerformPress() -> Bool { onPress?(); return onPress != nil }
+        override func resetCursorRects() { if onPress != nil { addCursorRect(bounds, cursor: .pointingHand) } }
     }
 }
 
-/// A row to press: an icon, words, and why in grey below them.
+/// A row to press: an icon, words, and why in grey below them. At its right it may have a button to look at what it is about.
 private final class Line: NSControl {
-    private let words: String, why: String?, icon: Icon, does: () -> Void
-    var lit = false { didSet { needsDisplay = true; setAccessibilityValue(lit ? "picked" : "") } }
+    private let words: String, why: String?, icon: Icon, does: () -> Void, see: Press?
+    /// Whether the grey words keep to one line, in a long row of these.
+    var short = false
+    var ticks = false { didSet { setAccessibilityRole(.checkBox) } }
+    var lit = false { didSet { needsDisplay = true; setAccessibilityValue(ticks ? (lit ? 1 : 0) as Any : lit ? "picked" : "") } }
     private var near = false { didSet { needsDisplay = true } }
 
-    init(_ words: String, _ why: String?, _ icon: Icon, _ does: @escaping () -> Void) {
+    init(_ words: String, _ why: String?, _ icon: Icon, see: (() -> Void)? = nil, _ does: @escaping () -> Void) {
         (self.words, self.why, self.icon, self.does) = (words, why, icon, does)
+        self.see = see.map { f in Press("compare", .eye, .quiet, tip: "See both side by side", f) }
         super.init(frame: .zero)
         setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityLabel(why.map { "\(words), \($0)" } ?? words)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        if let v = self.see { addSubview(v) }
     }
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
-    private func size(_ s: String, _ f: NSFont, _ w: CGFloat) -> CGFloat { ceil(s.ink(Ink.dim, f).boundingRect(with: CGSize(width: max(40, w - 24), height: 400), options: .usesLineFragmentOrigin).height) }
-    func high(_ w: CGFloat) -> CGFloat { size(words, Face.plain(13), w) + (why.map { size($0, Face.plain(11), w) + 1 } ?? 0) + 9 }
+    private var side: CGFloat { see.map { $0.intrinsicContentSize.width + 16 } ?? 0 }
+    override func layout() { super.layout(); if let see { let s = see.intrinsicContentSize; see.frame = CGRect(x: bounds.width - s.width - 6, y: 2, width: s.width, height: 24) } }
+    private func size(_ s: String, _ f: NSFont, _ w: CGFloat) -> CGFloat { ceil(s.ink(Ink.dim, f).boundingRect(with: CGSize(width: max(40, w - 24 - side), height: 400), options: .usesLineFragmentOrigin).height) }
+    func high(_ w: CGFloat) -> CGFloat { size(words, Face.plain(13), w) + (why.map { short ? 17 : size($0, Face.plain(12), w) + 1 } ?? 0) + 9 }
 
     override func draw(_ r: NSRect) {
-        let on = near && isEnabled
-        if on { Ink.wash.setFill(); bounds.fill() }
-        icon.draw(in: CGRect(x: 2, y: 6, width: 13, height: 13), lit ? .wet : on ? .near : .dry)
-        let h = size(words, Face.plain(13), bounds.width)
-        words.ink(lit || on ? Ink.white : isEnabled ? Ink.body : Ink.faint, Face.plain(13)).draw(with: CGRect(x: 24, y: 4, width: bounds.width - 24, height: h), options: .usesLineFragmentOrigin)
-        if let why { why.ink(Ink.faint, Face.plain(11)).draw(with: CGRect(x: 24, y: 5 + h, width: bounds.width - 24, height: bounds.height - h), options: .usesLineFragmentOrigin) }
+        if near { Ink.wash.setFill(); bounds.fill() }
+        icon.draw(in: CGRect(x: 2, y: 6, width: 13, height: 13), lit ? .wet : ticks || near ? .near : .dry)
+        let h = size(words, Face.plain(13), bounds.width), w = bounds.width - 24 - side
+        words.ink(lit || near ? Ink.white : Ink.body, Face.plain(13)).draw(with: CGRect(x: 24, y: 4, width: w, height: h), options: .usesLineFragmentOrigin)
+        if let why { why.ink(Ink.dim, Face.plain(12)).draw(with: CGRect(x: 24, y: 5 + h, width: w, height: short ? 17 : bounds.height - h), options: short ? [.usesLineFragmentOrigin, .truncatesLastVisibleLine] : .usesLineFragmentOrigin) }
     }
 
     override func mouseEntered(with e: NSEvent) { near = true }
@@ -254,4 +348,5 @@ private final class Line: NSControl {
     override func mouseDown(with e: NSEvent) {}
     override func mouseUp(with e: NSEvent) { if isEnabled, bounds.contains(convert(e.locationInWindow, from: nil)) { does() } }
     override func accessibilityPerformPress() -> Bool { if isEnabled { does() }; return isEnabled }
+    override func accessibilityChildren() -> [Any]? { see.map { [$0] } ?? [] }
 }

@@ -4,5 +4,5 @@
 set -e
 cd ${0:A:h}/..
 mkdir -p out
-swiftc -Onone -swift-version 5 -import-objc-header .build/galley.h ${(@)$(print app/*.swift):#app/main.swift} tools/apptest/main.swift -o .build/apptest .build/libgalley.a -module-name galley
+zsh tools/compile.sh apptest
 .build/apptest $@

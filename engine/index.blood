@@ -289,11 +289,14 @@ pub fn Index.related(x: Index, all: [u8], table: [u8], id: u32, linked: [u32]) -
     for b in q.best {
         if b.id == id || linked.any({ l => l == b.id }) { continue }
         let g = w.gist(all, b.seg.to_u64(), b.doc)
-        let (sum, common, top, why): (f64, u64, f64, str) = (0.0, 0, 0.0, "")
-        for t in g.terms { if mine.get_cloned(t.0) is .Some(m) { sum += m * t.1; common += 1; if m * t.1 > top { top = m * t.1; why = t.0.clone() } } }
-        if common < 2 { continue }
+        let (sum, both): (f64, Vec<(str, f64)>) = (0.0, [])
+        for t in g.terms { if mine.get_cloned(t.0) is .Some(m) { sum += m * t.1; both.push((t.0.clone(), m * t.1)) } }
+        // One word in common, or two, happens to notes that have nothing to do with each other.
+        if both.len() < 3 { continue }
         sum /= me.size * g.size
-        if sum >= 0.08 { close.push((sum, b.id, why)) }
+        if sum < 0.1 { continue }
+        both.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { sp(b.1.to_f32()).cmp(sp(a.1.to_f32())) } }
+        close.push((sum, b.id, "${both[0].0}, ${both[1].0}"))
     }
     close.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { sp(b.0.to_f32()).cmp(sp(a.0.to_f32())) } }
     for c in close[0..std.num.min(close.len(), 6)] { out.push(Near { id: c.1, title: x.title(c.1), why: c.2.clone() }) }

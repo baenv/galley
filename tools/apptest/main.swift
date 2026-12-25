@@ -23,7 +23,7 @@ try write("Meeting", twice)
 setenv("GALLEY_FOLDER", notes.path, 1)
 setenv("GALLEY_HISTORY", root.appendingPathComponent("history.git").path, 1)
 setenv("GALLEY_CLAUDE", here.appendingPathComponent("tools/apptest/claude.py").path, 1)
-for k in ["claude", "types", "suggests", "open", "notSecret"] { UserDefaults.standard.removeObject(forKey: k) }
+for k in ["claude", "types", "suggests", "open", "notSecret", "hidden"] { UserDefaults.standard.removeObject(forKey: k) }
 UserDefaults.standard.set(false, forKey: "suggests")
 Type.folder = here.appendingPathComponent("fonts")
 Face.load(Type.folder)
@@ -198,17 +198,23 @@ check(undo(t1) == "" && page.string == twice, "undo of repeats", page.string)
 
 let before = files()
 let t2 = ask("combine my notes about heat")
+check(files() == before && t2.waits && t2.choices[0].many && t2.choices[0].picked.count > 1, "nothing is combined before the notes are ticked", t2.choices.map(\.options))
+check(t2.choices[0].options.allSatisfy { !$0.words.isEmpty }, "and each is named")
+pick(t2, 0, t2.choices[0].picked.sorted())
 check(until { page.string.hasPrefix("# Notes about heat") }, "combine opens the new note", page.string.prefix(60))
 let whole = page.string
 check(whole.contains("insulation") && whole.contains("Separating the variables") && !whole.contains("Welcome to Galley"), "it has the notes about heat, and only those")
 check(whole.components(separatedBy: "## The Heat Equation").count == 2, "a copy is in it once")
 picture("combine")
+check(until { t2.stage == .done && !t2.asks } && t2.choices[0].options[0].words == "keep them" && t2.choices[0].options[1].words.contains("trash"), "keeping the old notes comes first", t2.choices.map(\.options))
 pick(t2, 0, [1])
 check(until { t2.answer.contains("Trash") } && !files().contains("Heat ideas") && files().contains("Notes about heat"), "the old ones go to the Trash", files())
 check(undo(t2) == "", "undo of combine")
 check(until { files() == before } && app.now == id("Meeting"), "all of them are back, and the note that was open is open", (files(), app.now ?? 0))
 
 let t12 = ask("combine my notes about heat")
+pick(t12, 0, t12.choices[0].picked.sorted())
+until { t12.stage == .done && !t12.asks }
 until { page.string.hasPrefix("# Notes about heat") }
 page.setSelectedRange(NSRange(location: 0, length: page.text.length)); type("Gone. ")
 pick(t12, 0, [1])
@@ -220,6 +226,10 @@ check(until { files() == before }, "it can be thrown away by hand", files()); t1
 open("Meeting")
 
 let t3 = ask("find duplicates")
+t3.choices[0].options[0].see?()
+check(app.compare != nil, "two notes can be seen side by side before one goes")
+app.compare?.onClose?()
+check(app.compare == nil, "and the page is back")
 check(t3.choices.first?.options.count == 1 && (t3.choices[0].options[0].words + (t3.choices[0].options[0].why ?? "")).contains("(Heat copy)"), "two notes that say the same", t3.choices.map(\.options))
 pick(t3, 0, [0])
 check(until { files().count == before.count - 1 }, "one goes", files())
@@ -247,16 +257,20 @@ let saw = root.appendingPathComponent("saw")
 setenv("GALLEY_SAW", saw.path, 1)
 until { app.hasClaude }
 let t6 = ask("write a summary of heat")
-check(t6.choices.first?.options.count == 3 && !FileManager.default.fileExists(atPath: saw.path), "nothing leaves before it is allowed", t6.answer)
+let sends = app.store.notes.count
+check(t6.waits && t6.choices[0].question.contains("\(sends) notes") && t6.choices[0].options[0].words.contains("this once") && t6.choices[0].options.last!.words.hasPrefix("always"), "it says how many notes would go, and the widest yes stands last", t6.choices)
+check(t6.choices.first?.options.count == 4 && !FileManager.default.fileExists(atPath: saw.path), "nothing leaves before it is allowed", t6.answer)
 pick(t6, 0, [2])
 check(t6.answer == "Nothing was sent." && !FileManager.default.fileExists(atPath: saw.path), "no means no", t6.answer)
 let t7 = ask("write a summary of heat")
-pick(t7, 0, [1])
+pick(t7, 0, [0])
 check(until(10) { t7.stage == .done && t7.answer.hasPrefix("I wrote") }, "Claude answers", (t7.stage, t7.answer))
 check(!app.mayClaude, "once is once")
 check(until { files().contains("Summary of Heat") } && file("The Heat Equation")!.contains("[[Summary of Heat]]"), "its changes are in the notes", files())
 check(until { page.string.hasPrefix("# Summary of Heat") } && t7.choices.count == 1, "it opens what it made, and asks", t7.choices.map(\.question))
 picture("claude")
+check(t7.diffs.contains { $0.title.hasPrefix("The Heat Equation") && $0.was != $0.to } && t7.diffs.contains { $0.title == "Summary of Heat" && $0.was.isEmpty }, "it shows what changed in which note, under their titles", t7.diffs.map(\.title))
+if let d = t7.diffs.first(where: { !$0.was.isEmpty }) { app.see(d); wait(0.2); picture("compare"); check(Compare.rows(d.was, d.to).contains { $0.from != $0.to }, "side by side"); app.endCompare() }
 check(undo(t7) == "" && until { !files().contains("Summary of Heat") } && file("The Heat Equation") == heat, "undo of Claude", files())
 let args = (try? String(contentsOf: saw, encoding: .utf8)) ?? ""
 check(!args.contains(notes.path), "it never hears of the real folder")
@@ -351,7 +365,7 @@ page.insertText(rush, replacementRange: page.selectedRange())
 func top(_ name: String) { app.chat.open = false; app.window.setContentSize(NSSize(width: 1000, height: 1240)); wait(0.3); app.paper.contentView.scroll(to: .zero); app.paper.reflectScrolledClipView(app.paper.contentView); wait(0.1); picture(name) }
 top("lecture-1-typed")
 let made = ask("format this note")
-check(made.changed == ["Lecture 7 Diffusion"], "what was changed goes by its new title", made.changed)
+check(made.diffs.map(\.title) == ["Lecture 7 Diffusion"], "what was changed goes by its new title", made.diffs.map(\.title))
 top("lecture-2-set")
 check(letters(page.string) == letters(rush) && page.string != rush, "every word of the lecture is there", page.string)
 let lecture = page.string
@@ -371,13 +385,15 @@ check(!read.isEmpty && lost.isEmpty, "every word stands in the PDF, in its order
 app.window.setContentSize(NSSize(width: 720, height: 560))
 app.paper.contentView.scroll(to: .zero)
 wait(0.2); picture("narrow")
-check(app.side.frame.width >= 210, "a narrow window leaves the list its room", app.side.frame.width)
+check(app.side.isHidden && app.paper.column.width >= 360 * 1.3, "a narrow window folds the list, and the type keeps 13 points", app.paper.column)
+app.window.setContentSize(NSSize(width: 1000, height: 480)); wait(0.2); picture("low")
+check(!app.side.isHidden && app.side.frame.width >= 210, "with room again it is back", app.side.frame.width)
 
 // Secrets, and the backup
 
 final class Pocket: Safe {
     var all: [String: String] = [:], shut = false
-    func named(_ kind: String) -> String { all.keys.first { $0.hasPrefix(kind + "-") } ?? "none" }
+    func named(_ kind: String) -> String { all.keys.first { $0.hasPrefix("server-" + kind + "-") } ?? "none" }
     func read(_ n: String) -> String? { all[n] }
     func keep(_ n: String, _ s: String) -> String? { if shut { return "it is locked" }; all[n] = s; return nil }
 }
@@ -404,6 +420,8 @@ check(sent.contains("Welcome to Galley.md") && !sent.contains(itsFile) && app.ba
 wait(0.05); picture("held")
 check(until(6) { app.strip.says?.contains("looks like a secret") ?? false }, "a secret is noticed", app.strip.says ?? "")
 check(app.strip.says?.contains(key) == false, "and not shown whole")
+app.strip.say("Something else."); app.strip.quiet()
+check(app.strip.says?.contains("looks like a secret") ?? false, "and stays asked after another message", app.strip.says ?? "")
 picture("secret-found")
 vault.shut = true
 app.putAway(page.text.range(of: key), "github-token")
@@ -442,6 +460,13 @@ check(!git("--git-dir=\(far)", "log", "-p", "--all").contains("aB3aB3") && !git(
 wait(0.1); picture("backed-up")
 page.setSelectedRange(page.text.range(of: "secret:")); app.putAway(page.text.range(of: "token"), "secret")
 check(page.string.hasPrefix("# Server") && page.string.contains("{{secret:\(pw)}}"), "a word that stands in the marks themselves does no harm", page.string)
+wait(0.05)
+let old = page.string
+app.putAway(page.text.range(of: "One more line"), "secret")
+check(!page.string.contains("One more line") && app.strip.says?.contains("Press the name") ?? false, "it says how to get at it")
+page.undoManager?.undo()
+check(page.string == old, "and it can be taken back", page.string)
+check(!Secrets.name("password", in: "wifi hunter2 M\u{e9}o").contains("hunter") && Secrets.name("password", in: "Lab server").hasPrefix("lab-server-password-"), "a name says where it is from, and no secret")
 fresh()
 type("# password: hunter22\n\nPIN: 4821, order 48215, again 4821.\n")
 app.save(); app.store.settle()
@@ -491,6 +516,29 @@ if CommandLine.arguments.contains("--ideas"), Writer.off == nil {
     check(page.string.contains("one half m v squared"), "undo of the formula", page.string)
 }
 
+// Opening is reading
+
+open("The Fourier Series"); wait(0.2)
+check(page.focus == nil, "a note that was only opened shows no marks")
+page.setSelectedRange(NSRange(location: 1, length: 0))
+check(page.focus != nil, "and does once it is clicked")
+app.search.stringValue = "zebras"; app.find("zebras"); wait(0.5); picture("nothing-found")
+app.search.stringValue = ""; app.find("")
+check(Setup.wrong("https://github.com/a/b") != nil && Setup.wrong("git@github.com:me/notes.git") == nil && Setup.wrong("hello") != nil, "an address is checked while it is typed")
+
+// The open note's file goes away
+
+try write("Going", "# Going\n\nThese words are only here.\n")
+until { id("Going") != 0 }
+open("Going")
+let going = app.now
+try disk.removeItem(at: notes.appendingPathComponent("Going.md"))
+check(until { app.now != going } && until { app.strip.says?.contains("Going was removed") ?? false }, "a note whose file is gone leaves the page", (app.now ?? 0, app.strip.says ?? ""))
+check(!page.string.contains("only here"), "with its words")
+wait(0.2); picture("removed")
+_ = app.strip.subviews.compactMap { $0 as? Press }.first { $0.words == "save it again" }?.accessibilityPerformPress()
+check(until { file("Going") == "# Going\n\nThese words are only here.\n" } && until { page.string.contains("only here") }, "and they can be saved again", files())
+
 // Quitting
 
 app.mayClaude = true
@@ -499,7 +547,7 @@ until { !app.running.isEmpty }
 let copies = app.running.keys.first
 app.mayClaude = false
 type("The end")
-let bye = app.applicationShouldTerminate(NSApp); check(bye == .terminateNow && copies.map { !disk.fileExists(atPath: $0.path) } ?? false, "quitting takes the copies for Claude away", (bye.rawValue, copies as Any, app.chat.talks.last!.stage, app.chat.talks.last!.answer))
+let bye = app.applicationShouldTerminate(NSApp); check(bye == .terminateNow && copies.map { !disk.fileExists(atPath: $0.path) } ?? false, "quitting takes the copies for Claude away", (bye.rawValue, copies as Any, app.chat.talks.last!.stage, app.chat.talks.last!.step, app.hasClaude, app.chat.talks.last!.answer))
 check(files().contains { file($0)?.contains("The end") ?? false }, "and leaves what was typed last in its file")
 
 print("\(good) fine, \(bad) not")

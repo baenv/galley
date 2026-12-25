@@ -84,7 +84,8 @@ private struct Run {
     }
 }
 
-/// A winding vein that fills as the work gets on, with a pulse in it and a drop at its head. It stays when the work is over.
+/// A winding vein with a pulse in it, there while something is at work. It fills only when it is known how much there
+/// is to do; otherwise the blood runs through all of it and says nothing of how far it is.
 final class Vein: NSView {
     static let high: CGFloat = 60
     /// How long the capillary at each turn is. Some turns have none.
@@ -100,13 +101,13 @@ final class Vein: NSView {
     override var isFlipped: Bool { true }
 
     private var still: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
-    private var goal: CGFloat { talk.stage == .done ? 1 : talk.full }
+    private var goal: CGFloat { talk.stage == .done ? 1 : talk.full ?? 1 }
 
     func refresh() {
         needsDisplay = true
-        if still { flow = goal; return }
+        if still { flow = goal }
         guard timer == nil, talk.stage == .working || ended < Vein.settle else { return }
-        let t = Timer(timeInterval: 1 / 60, repeats: true) { [weak self] t in
+        let t = Timer(timeInterval: still ? 1 : 1 / 60, repeats: true) { [weak self] t in
             guard let self, window != nil else { t.invalidate(); self?.timer = nil; return }
             step()
             needsDisplay = true
@@ -124,9 +125,7 @@ final class Vein: NSView {
         tick += 1
         if talk.stage == .working {
             ended = 0
-            // While nothing is known of how far it is, the blood creeps on.
-            talk.full = min(0.9, talk.full + (0.92 - talk.full) * 0.00045)
-            flow += (goal - flow) * 0.05
+            flow = talk.full == nil ? 1 : flow + (goal - flow) * 0.05
         } else if talk.stage == .done, flow < 1 { flow = min(flow + max((1 - flow) * 0.08, 0.012), 1) } else { ended += 1 }
     }
 
@@ -139,7 +138,7 @@ final class Vein: NSView {
     override func draw(_ r: NSRect) {
         let run = Run(x0: 2, y0: Vein.high / 2, x1: bounds.width - 13, y1: Vein.high / 2, sway: 17)
         guard run.x1 > run.x0 + 40 else { return }
-        let head = run.x0 + (run.x1 - run.x0) * flow
+        let known = talk.full != nil, head = run.x0 + (run.x1 - run.x0) * flow, thick: CGFloat = known ? 4.6 : 3
         var d = Dots()
         // Capillaries go straight on where the vein turns back, and fill as the blood passes them.
         var x = run.x0 + 24, i = 0
@@ -150,14 +149,14 @@ final class Vein: NSView {
             if long > 0 {
                 let twig = Run(x0: x, y0: y, x1: min(x + long, run.x1), y1: y < Vein.high / 2 ? 6 : Vein.high - 6, sway: 3.4)
                 twig.tube(&d, 1.6, .dry, bounds.width)
-                if head > x { twig.tube(&d, 2.9, .fresh, head) }
+                if known, head > x { twig.tube(&d, 2.9, .fresh, head) }
             }
             x += 20; i += 1
         }
         run.tube(&d, 2, .dry, bounds.width)
         d.print()
         d = Dots()
-        if head > run.x0 + Run.screen { run.tube(&d, 4.6, .fresh, head) }
+        if head > run.x0 + Run.screen { run.tube(&d, thick, .fresh, head) }
         d.print()
         guard flow > 0 || talk.stage == .working else { return }
         let ebb = 1 - ease(CGFloat(ended) / 40)
@@ -166,10 +165,11 @@ final class Vein: NSView {
             let lap = run.x1 - run.x0 + 90
             for m in 0..<3 {
                 let x = run.x0 + (CGFloat(tick) * 3.4 + CGFloat(m) * lap / 3).truncatingRemainder(dividingBy: lap)
-                if x < head { run.pulse(&d, 4.6 * ebb, x) }
+                if x < head { run.pulse(&d, thick * ebb, x) }
             }
             d.print()
         }
+        guard known else { return }
         let beat = still ? 0 : talk.stage == .working ? thump(tick % Vein.period) : talk.stage == .done && flow >= 1 && ended < 44 ? 1.6 * exp(-CGFloat(ended) / 9) : 0
         Drop.draw(at: CGPoint(x: head, y: run.y(head)), dots: 4 + 1.5 * beat, pitch: 2.1)
     }
