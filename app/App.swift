@@ -14,7 +14,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private let list = List("Notes", keeps: true), kin = List("Links of this note", keeps: false)
     let paper: Paper, editor: Editor
     private let counts = Label()
-    private var state = "" { didSet { count() } }
+    private var state = "" { didSet { if state != oldValue { count() } } }
     let strip = Strip()
     let chat = Chat()
     /// The checks run without a window on the screen.
@@ -49,7 +49,14 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         q.addButton(withTitle: "Go Back"); q.addButton(withTitle: "Quit Without Saving")
         return q.runModal() == .alertFirstButtonReturn
     }
-    private(set) var facts = Desk.Facts()
+    /// What the engine tells about the note as it is set now. It is asked only when somebody wants to know.
+    var facts: Desk.Facts {
+        if let told { return told }
+        let f = desk.facts
+        told = f
+        return f
+    }
+    private var told: Desk.Facts?, teller: Timer?
     private var pictures: [String: CGImage] = [:], missing: Set<String> = []
 
     var titles: [UInt32: Shelf.Title] = [:]
@@ -186,7 +193,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     private func listen() {
         editor.onEdit = { [weak self] in self?.edited() }
-        editor.onCaret = { [weak self] in self?.set() }
+        editor.onCaret = { [weak self] in self?.set(soon: true) }
         editor.titles = { [weak self] in self.map { s in s.titles.values.filter { $0.id != s.now }.map(\.title) } ?? [] }
         editor.takePicture = { [weak self] d, name, ext in
             guard let self else { return nil }
@@ -394,7 +401,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private func edited() {
         guard now != nil, loaded else { return }
         dirty = true
-        set()
+        set(soon: true)
         state = ""
         saver?.invalidate()
         saver = .scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.save() }
@@ -440,18 +447,29 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     }
 
     /// Sets the note and shows its pages, with the marks around the caret.
-    private func set() {
+    private func set(soon: Bool = false) {
         let t0 = DispatchTime.now().uptimeNanoseconds
         var n = desk.show(now ?? 0, editor.bytes, caret: editor.focus)
-        facts = desk.facts
-        if fetch() { n = desk.show(now ?? 0, editor.bytes, caret: editor.focus); facts = desk.facts }
+        told = nil
+        if !soon, fetch() { n = desk.show(now ?? 0, editor.bytes, caret: editor.focus); told = nil }
         paper.show(n)
         editor.point()
-        count()
+        if soon { tell() } else { teller?.invalidate(); teller = nil; count() }
         guard App.watch else { return }
         paper.displayIfNeeded()
         took.append(Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
         if took.count % 50 == 0 { let s = took.suffix(50).sorted(); FileHandle.standardError.write(Data(String(format: "50 keys: median %.2f ms, worst %.2f ms\n", s[25], s[49]).utf8)) }
+    }
+
+    /// Counts the words and looks for new pictures a little later: in a long note that takes as long as setting it,
+    /// and keys may come faster.
+    private func tell() {
+        guard teller == nil else { return }
+        teller = .scheduledTimer(withTimeInterval: 0.2, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            teller = nil
+            if fetch() { set() } else { count() }
+        }
     }
 
     private func count() {
@@ -463,8 +481,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// Lends the note as it is printed: every mark away, and numbered pages.
     private func printed<T>(_ use: (Int) throws -> T) rethrows -> T {
         defer { set() }
+        // A picture that came with the last key may not have been read yet.
+        _ = fetch()
         let n = desk.set(now ?? 0, editor.string)
-        facts = desk.facts
+        told = nil
         return try use(n)
     }
 

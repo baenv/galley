@@ -100,22 +100,29 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     /// Reads the text again for the engine. Called once after each change.
     func measure() { stale = false; bytes = Data(string.utf8); wide = bytes.count != text.length }
 
+    /// The last place that was asked for, in letters and in bytes. The next one is mostly near, so it is walked to
+    /// from here and not from the start of the note.
+    private var near = (unit: 0, byte: 0)
+
+    private func walk(_ on: (_ unit: Int, _ byte: Int) -> Bool) {
+        bytes.withUnsafeBytes { p in
+            var (u, i) = near
+            while i > 0, !on(u, i) { i -= 1; while i > 0, p[i] & 0xC0 == 0x80 { i -= 1 }; u -= p[i] >= 0xF0 ? 2 : 1 }
+            while i < p.count, on(u, i) { let b = p[i]; i += b < 0x80 ? 1 : b < 0xE0 ? 2 : b < 0xF0 ? 3 : 4; u += b >= 0xF0 ? 2 : 1 }
+            near = (u, i)
+        }
+    }
+
     /// The byte at a place in the text, and the place of a byte.
     func byte(_ at: Int) -> Int {
         guard wide else { return min(at, bytes.count) }
-        return bytes.withUnsafeBytes { p in
-            var units = 0, i = 0
-            while i < p.count, units < at { let b = p[i]; if b < 0x80 { i += 1 } else if b < 0xE0 { i += 2 } else if b < 0xF0 { i += 3 } else { i += 4; units += 1 }; units += 1 }
-            return min(i, p.count)
-        }
+        walk { u, _ in u < at }
+        return near.byte
     }
     func unit(_ byte: Int) -> Int {
         guard wide else { return min(byte, bytes.count) }
-        return bytes.withUnsafeBytes { p in
-            var units = 0, i = 0
-            while i < min(byte, p.count) { let b = p[i]; if b < 0x80 { i += 1 } else if b < 0xE0 { i += 2 } else if b < 0xF0 { i += 3 } else { i += 4; units += 1 }; units += 1 }
-            return units
-        }
+        walk { _, i in i < byte }
+        return near.unit
     }
 
     /// Where the caret stands, when there is one: the marks around it are shown.
@@ -213,6 +220,8 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
 
     func textStorage(_ s: NSTextStorage, didProcessEditing mask: NSTextStorageEditActions, range: NSRange, changeInLength: Int) {
         guard mask.contains(.editedCharacters) else { return }
+        // What stands before the change keeps its place; `bytes` is still the text before it.
+        if near.unit > range.location { if stale || range.location == 0 { near = (0, 0) } else { _ = byte(range.location); if near.unit > range.location { near = (0, 0) } } }
         stale = true
         if loading { return }
         fresh = fresh.map { NSUnionRange(NSRange(location: min($0.location, range.location), length: min($0.length + max(changeInLength, 0), s.length - min($0.location, range.location))), range) } ?? range

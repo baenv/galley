@@ -11,6 +11,8 @@ pub struct Desk {
     source: std.bytes.Bytes
     book: Book
     out: std.bytes.Bytes
+    /// The place last asked for and where it is: one key asks for the same place several times.
+    priv asked: u64 = NONE, priv spot: Option<Spot> = .None
 }
 
 /// What a file handed to `Desk.load` is: a face's pack under the face's number, or one of these.
@@ -91,6 +93,7 @@ pub fn Desk.set(mut d: Desk, id: u32, source: [u8]) -> u64 { d.show(id, source, 
 pub fn Desk.show(mut d: Desk, id: u32, source: [u8], caret: u64, screen: bool) -> u64 {
     d.source.clear()
     d.source.push_bytes(source)
+    d.asked = NONE
     d.note = Note.read_at(source, d.names, id, caret)
     d.book.screen = screen
     for f in d.fonts { d.book.set(f, d.note) }
@@ -129,13 +132,16 @@ pub fn Desk.tell<T: std.Json>(mut d: Desk, v: T) { d.out.clear(); d.out.push_str
 
 pub fn Desk.tell_caret(mut d: Desk, at: u64) {
     d.out.clear()
-    for f in d.fonts {
-        if d.book.caret(f, d.note, d.source.view_of(), at) is .Some(c) {
-            d.out.push_u32_le(c.page.to_u32())
-            push_f32(mut d.out, c.x)
-            push_f32(mut d.out, c.top)
-            push_f32(mut d.out, c.bottom)
-        }
+    if at != d.asked {
+        d.spot = .None
+        for f in d.fonts { d.spot = d.book.caret(f, d.note, d.source.view_of(), at) }
+        d.asked = at
+    }
+    if d.spot is .Some(c) {
+        d.out.push_u32_le(c.page.to_u32())
+        push_f32(mut d.out, c.x)
+        push_f32(mut d.out, c.top)
+        push_f32(mut d.out, c.bottom)
     }
 }
 

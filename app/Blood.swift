@@ -165,7 +165,7 @@ enum Wordmark {
 final class Masthead: NSView {
     static let size: CGFloat = 44, feet: CGFloat = 78, floor: CGFloat = 34
     private let name = Name(), ground = Ground(), letters = Letters()
-    private var timer: Timer?, seen: NSObjectProtocol?
+    private var timer: Timer?, seen: [NSObjectProtocol] = []
     private var beat = 0
 
     override var isFlipped: Bool { true }
@@ -185,15 +185,19 @@ final class Masthead: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if let seen { NotificationCenter.default.removeObserver(seen) }
-        seen = window.map { w in NotificationCenter.default.addObserver(forName: NSWindow.didChangeOcclusionStateNotification, object: w, queue: .main) { [weak self] _ in self?.run() } }
+        seen.forEach(NotificationCenter.default.removeObserver)
+        seen = window.map { w in
+            [(NSWindow.didChangeOcclusionStateNotification, w as Any?), (NSApplication.didBecomeActiveNotification, nil), (NSApplication.didResignActiveNotification, nil)].map {
+                NotificationCenter.default.addObserver(forName: $0.0, object: $0.1, queue: .main) { [weak self] _ in self?.run() }
+            }
+        } ?? []
         run()
     }
 
-    /// It moves only while the window can be seen. Time runs as in marrow, sixty beats a second, but this
+    /// It moves only while the window can be seen and somebody works in it. Time runs as in marrow, sixty beats a second, but this
     /// stands open all day, so only every fourth is drawn.
     private func run() {
-        guard let window, window.occlusionState.contains(.visible), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { timer?.invalidate(); timer = nil; return }
+        guard let window, NSApp.isActive, window.occlusionState.contains(.visible), !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { timer?.invalidate(); timer = nil; return }
         guard timer == nil else { return }
         let t = Timer(timeInterval: 4 / 60, repeats: true) { [weak self] t in
             guard let self else { t.invalidate(); return }

@@ -10,7 +10,7 @@ What each one solves for the writer, whether Galley uses it, and why.
 | Greedy line breaking | Simpler code | no | Its lines differ from the exported .tex, so the page would lie |
 | Liang's hyphenation patterns [2][3] | Words cut where TeX cuts them | yes | `engine/hyphen.blood`, with the hyph-utf8 patterns for American English |
 | OpenType MATH table | Formulas with TeX's spacing | yes | `math.tex`, with Latin Modern Math |
-| A cache of set lines | A key shows at once in a long note | yes | `engine/page.blood` sets again only the block that changed. 60 pages: 2.65 ms per key, median |
+| A cache of set lines | A key shows at once in a long note | yes | `engine/page.blood` sets again only the block that changed. In the whole app a key takes 1.1 ms in 31 pages, 4.4 in 134, 15 in 434 (median, `tools/speed.sh`) |
 | Running LaTeX in the background | True LaTeX | no | It takes seconds, needs an installation, and cannot follow the caret |
 
 ## Reading rough lines

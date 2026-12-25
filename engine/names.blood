@@ -104,7 +104,8 @@ pub fn Names.find(n: Names, title: [u8]) -> Option<u32> { n.exact.get_cloned((fo
 pub fn Names.scan(n: Names, t: [u8], mut out: Vec<Named>) {
     out.clear()
     if n.ids.len() == 0 { return }
-    let starts: Vec<u32> = []
+    // Where each byte of the folded text comes from; no letter folds to more than four.
+    let starts = Vec.with_capacity<u32>(t.len() + 4)
     let bytes = std.bytes.Bytes.new()
     let state: u64 = 0
     let at: u64 = 0
@@ -113,15 +114,23 @@ pub fn Names.scan(n: Names, t: [u8], mut out: Vec<Named>) {
         let c = char_at(t, at)
         let space = c.cp <= ' ' || c.cp == 0xA0
         if space && before == ' ' { at += c.len; continue }
-        bytes.clear()
-        if space { bytes.push_byte(' ') } else { push_char(mut bytes, lower(c.cp)) }
-        for b in bytes.view_of() {
+        if space || c.cp < 0x80 {
             starts.push(at.to_u32())
-            let k = n.class[b.to_u64()].to_u64()
+            let k = n.class[if space { ' ' } else { lower(c.cp).to_u64() }].to_u64()
             state = if k == 0 { 0 } else { n.next[state * n.width + k].to_u64() }
+        }
+        else {
+            bytes.clear()
+            push_char(mut bytes, lower(c.cp))
+            for b in bytes.view_of() {
+                starts.push(at.to_u32())
+                let k = n.class[b.to_u64()].to_u64()
+                state = if k == 0 { 0 } else { n.next[state * n.width + k].to_u64() }
+            }
         }
         before = if space { ' ' } else { c.cp }
         at += c.len
+        if state == 0 { continue }
         let s = if n.ends[state] != 0 { state } else { n.shorter[state].to_u64() }
         while s != 0 {
             let which = (n.ends[s] - 1).to_u64()
