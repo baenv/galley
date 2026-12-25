@@ -1,0 +1,358 @@
+/// All notes, as the segments tell them: what they are called, which answer a question, what leads to a note
+/// and what is close to it. Texts are not held here; what needs one is handed it.
+///
+/// Every function gets all segments as one stretch of memory and a table that says where they are.
+namespace galley
+
+/// What a note is called, how that is compared, and whether it is looked for in plain text. For a title of one
+/// word, `lone` is the word whose use decides that.
+pub struct Called { id: u32, title: str, key: str, spoken: bool, priv lone: str }
+
+pub struct Index {
+    pub names: Vec<Called>, priv at: Map<u32, u32>
+    batch: Batch
+    /// A segment that was just made.
+    pub made: std.bytes.Bytes
+    /// Titles that could lead to the note that is asked about.
+    priv near: Names
+    priv mine: u32 = 0
+    /// How many notes there were when all titles were last looked at.
+    priv sized: u64 = 0
+}
+
+pub fn Index.new() -> Index { Index { names: [], at: Map.new(), batch: Batch.new(), made: std.bytes.Bytes.new(), near: Names.none() } }
+
+pub fn Index.add(mut x: Index, id: u32, file: str, print: [u8], source: [u8]) { x.batch.add(id, file, print, source) }
+
+/// Leaves the segment of the notes that were added.
+pub fn Index.finish(mut x: Index) -> u64 {
+    let b = std.mem.replace(mut x.batch, Batch.new())
+    x.made = b.finish()
+    x.made.len()
+}
+
+/// Leaves one segment made of those in the table.
+pub fn Index.join(mut x: Index, all: [u8], table: [u8]) -> u64 {
+    x.made = segments_as_one(all, lots_of(all, table))
+    x.made.len()
+}
+
+/// Which segment of the table a note is in, and where in it.
+pub fn whereabouts(all: [u8], lots: [Lot], id: u32) -> Option<(u64, u32)> {
+    for i in 0..lots.len() {
+        if lots[i].seg.place(lots[i].text(all), id) is .Some(d) { if !is_out(lots[i].dead(all), d) { return .Some((i, d)) } }
+    }
+    .None
+}
+
+/// Whether more than a third of the notes have a word.
+priv fn is_worn(all: [u8], lots: [Lot], docs: u64, word: str) -> bool {
+    if docs < 10 { return false }
+    let used: u64 = 0
+    for l in lots { if fst_find(l.keys(all), l.seg.root, std.bytes.of_str(word)) is .Some(t) { used += l.seg.list(l.text(all), t).0 } }
+    if used * 3 <= docs { return false }
+    // Notes that are out were counted too. Now it matters.
+    used = 0
+    for l in lots {
+        let t = fst_find(l.keys(all), l.seg.root, std.bytes.of_str(word)) ?? continue
+        let c = Cur.open(l.seg, l.text(all), t)
+        while c.doc != NO_DOC { if !is_out(l.dead(all), c.doc) { used += 1 }; let to = c.doc + 1; c.seek(l.text(all), to) }
+    }
+    used * 3 > docs
+}
+
+/// Whether a title may be looked for in plain text: long enough, and not a word that many notes use.
+priv fn may_speak(all: [u8], lots: [Lot], docs: u64, title: str) -> (bool, str) {
+    match outspoken(title) {
+        .Some(word) => (word.len() == 0 || !is_worn(all, lots, docs, word), word)
+        .None => (false, "")
+    }
+}
+
+/// None for a title that is never looked for, the word that decides for a title of one word, and "" for others.
+fn outspoken(title: str) -> Option<str> {
+    let words: Vec<str> = []
+    each_word(std.bytes.of_str(title)) { w, _, _ => words.push(w.clone()) }
+    let letters: u64 = 0
+    let plain = true
+    for w in words {
+        letters += w.len()
+        if !is_one(std.bytes.of_str(w), COMMON) { plain = false }
+    }
+    if letters < 3 || plain || title.starts_with("Untitled") { return .None }
+    if words.len() > 1 { return .Some("") }
+    let all = true
+    for b in std.bytes.of_str(words[0]) { if b < '0' || b > '9' { all = false } }
+    if all { return .None }
+    .Some(stem(words[0]))
+}
+
+/// Takes in the titles of the segments from `first` on, and leaves in `news` what is called otherwise now: the id,
+/// whether it is looked for in plain text, how long the title is, and the title. The old version of a note must be
+/// out by now.
+pub fn Index.learn(mut x: Index, all: [u8], table: [u8], first: u64, mut news: std.bytes.Bytes) {
+    let lots = lots_of(all, table)
+    let docs: u64 = 0
+    for l in lots { docs += l.live(all) }
+    for i in first..lots.len() {
+        let l = lots[i]
+        for d in 0..l.seg.docs {
+            if is_out(l.dead(all), d.to_u32()) { continue }
+            let title = l.seg.title(l.text(all), d.to_u32())
+            let id = l.seg.id(l.text(all), d.to_u32())
+            let (spoken, lone) = may_speak(all, lots, docs, title)
+            if x.at.get_cloned(id) is .Some(k) { if x.names[k.to_u64()].title == title && x.names[k.to_u64()].spoken == spoken { continue } }
+            tell_title(mut news, id, title, spoken)
+            x.forget(id)
+            x.at.insert(id, x.names.len().to_u32())
+            x.names.push(Called { id, title: title.clone(), key: link_key(std.bytes.of_str(title)), spoken, lone })
+        }
+    }
+    // What the notes say decides for titles of one word, so those are looked at again: always while there are few
+    // notes, and else when a tenth has come or gone.
+    let much = docs > x.sized + x.sized / 10 || docs + docs / 10 < x.sized
+    if first == 0 { x.sized = docs; return }
+    if docs > 2000 && !much { return }
+    x.sized = docs
+    for c in mut x.names {
+        if c.lone.len() == 0 { continue }
+        let now = !is_worn(all, lots, docs, c.lone)
+        if now != c.spoken { c.spoken = now; tell_title(mut news, c.id, c.title, now) }
+    }
+}
+
+priv fn tell_title(mut out: std.bytes.Bytes, id: u32, title: str, spoken: bool) {
+    out.push_u32_le(id)
+    out.push_byte(if spoken { 1 } else { 0 })
+    out.push_u32_le(title.len().to_u32())
+    out.push_str(title)
+}
+
+pub fn Index.forget(mut x: Index, id: u32) {
+    let k = x.at.remove(id) ?? return
+    let _ = x.names.swap_remove(k.to_u64()) ?? return
+    // The last one took the empty place.
+    if k.to_u64() < x.names.len() { x.at.insert(x.names[k.to_u64()].id, k) }
+}
+
+/// All titles in the order of the ids, as `Desk.know` reads them.
+pub fn Index.roll(x: Index, mut out: std.bytes.Bytes) {
+    let order = [(x.names[i].id, i) for i in 0..x.names.len()]
+    order.sort_by { a, b => a.0.cmp(b.0) }
+    for o in order { let c = x.names[o.1]; out.push_str(if c.spoken { "${c.id}\t1\t${c.title}\n" } else { "${c.id}\t0\t${c.title}\n" }) }
+}
+
+/// The ids of all notes, each with the print of its text.
+pub fn prints_of(all: [u8], table: [u8], mut out: std.bytes.Bytes) {
+    for l in lots_of(all, table) {
+        for d in 0..l.seg.docs {
+            if is_out(l.dead(all), d.to_u32()) { continue }
+            out.push_u32_le(l.seg.id(l.text(all), d.to_u32()))
+            out.push_bytes(l.seg.print(l.text(all), d.to_u32()))
+        }
+    }
+}
+
+/// Runs a question over all segments.
+priv fn Quest.run(mut q: Quest, all: [u8], lots: [Lot], every: bool = false) {
+    if !q.alike { for l in lots { q.meet(l.text(all)) }; q.choose() }
+    else { for l in lots { q.docs += l.seg.docs; q.total += l.seg.total } }
+    for l in lots { q.count(l.text(all)) }
+    q.ready()
+    for i in 0..lots.len() { q.search(i.to_u32(), lots[i].text(all), lots[i].dead(all), every) }
+    if q.most == ALL_OF_THEM { q.best.sort_by { a, b => if a.worth == b.worth { a.id.cmp(b.id) } else { sp(b.worth.to_f32()).cmp(sp(a.worth.to_f32())) } } }
+}
+
+/// Notes that answer a question, best first. Their snippets are made one by one, from their texts. `every` weighs
+/// every note, to compare with.
+pub fn Index.search(x: Index, all: [u8], table: [u8], query: str, most: u64, every: bool = false) -> Vec<Hit> {
+    let q = Quest.new(query, most)
+    q.run(all, lots_of(all, table), every)
+    [Hit { id: b.id, title: x.title(b.id), snippet: "", marks: [], score: b.worth.to_f32() } for b in q.best]
+}
+
+@derive(std.Json)
+pub struct Cutting { snippet: str, marks: Vec<u32> }
+
+/// The part of a note that answers a question best.
+pub fn snippet_of(query: str, source: [u8]) -> Cutting {
+    let words: Vec<str> = []
+    each_word(std.bytes.of_str(query)) { w, _, _ => words.push(w.clone()) }
+    let n = Note.read(source, Names.none(), 0)
+    let (snippet, marks) = excerpt(n.plain(), words, !query.ends_with(" "))
+    Cutting { snippet, marks }
+}
+
+/// Which notes may lead to a note: those with its title in a link or in their text. Whether they do is for
+/// `leads` to say, which reads them.
+pub fn Index.leading(mut x: Index, all: [u8], table: [u8], id: u32, most: u64) -> Vec<u32> {
+    let out: Vec<u32> = []
+    x.near = Names.none()
+    x.mine = id
+    let k = (x.at.get_cloned(id) ?? return out).to_u64()
+    let (key, title, spoken) = (x.names[k].key.clone(), x.names[k].title.clone(), x.names[k].spoken)
+    if key.len() < 2 { return out }
+    // A longer title with this one in it takes the words, and of two the same the first note is meant.
+    let bare_key = key[1..key.len()].clone()
+    let rivals: Vec<u32> = []
+    for c in x.names { if c.key.len() >= key.len() && c.key.contains(bare_key) { if c.key == key && c.id < id { return out }; rivals.push(c.id) } }
+    rivals.sort_unstable()
+    let titles: Vec<str> = []
+    let says: Vec<bool> = []
+    for r in rivals { let c = x.names[(x.at.get_cloned(r) ?? continue).to_u64()]; titles.push(c.title.clone()); says.push(c.spoken) }
+    x.near = Names.build(titles, rivals, says)
+    let lots = lots_of(all, table)
+    for l in lots {
+        let t = l.text(all)
+        let c = Cur.open(l.seg, t, fst_find(l.keys(all), l.seg.root, std.bytes.of_str(key)) ?? continue)
+        while c.doc != NO_DOC && out.len() < most {
+            let i = l.seg.id(t, c.doc)
+            if i != id && !is_out(l.dead(all), c.doc) { out.push(i) }
+            let to = c.doc + 1
+            c.seek(t, to)
+        }
+    }
+    if !spoken { return out }
+    let q = Quest.new("$title ", most)
+    q.run(all, lots)
+    for b in q.best { if b.worth >= q.each * q.words.len().to_f64() && b.id != id && !out.contains(b.id) && out.len() < most { out.push(b.id) } }
+    out
+}
+
+/// Whether a text leads to the note `leading` was asked about: 2 by a link, 1 by the title in it, 0 not at all.
+pub fn Index.leads(x: Index, source: [u8]) -> u64 {
+    let n = Note.read(source, Names.none(), 0)
+    for l in n.links { if l.kind is .Written { if x.near.find(n.text.view_of()[l.from..l.to]) is .Some(i) { if i == x.mine { return 2 } } } }
+    let hits: Vec<Named> = []
+    x.near.scan(std.bytes.of_str(n.plain()), mut hits)
+    for h in hits { if h.id == x.mine { return 1 } }
+    0
+}
+
+/// The words that say what a note is about, heaviest first, and the length of the whole vector of term weights.
+priv struct Gist { terms: Vec<(str, f64)>, size: f64 }
+
+priv struct Worths { lots: Vec<Lot>, docs: u64, known: Map<str, f64> }
+
+/// What a word is worth over all notes, or nothing for one that says little.
+priv fn Worths.of(mut w: Worths, all: [u8], key: str) -> f64 {
+    if w.known.get_cloned(key) is .Some(v) { return v }
+    let df: u64 = 0
+    if key.len() >= 3 && !is_one(std.bytes.of_str(key), COMMON) { for l in w.lots { if fst_find(l.keys(all), l.seg.root, std.bytes.of_str(key)) is .Some(t) { df += l.seg.list(l.text(all), t).0 } } }
+    let v = if df == 0 { 0.0 } else { idf_of(w.docs, df) }
+    w.known.insert(key.clone(), v)
+    v
+}
+
+priv fn Worths.gist(mut w: Worths, all: [u8], lot: u64, doc: u32) -> Gist {
+    let l = w.lots[lot]
+    let held: Vec<(u32, u32)> = []
+    l.seg.held(l.text(all), doc, mut held)
+    let g = Gist { terms: [], size: 0.0001 }
+    let key = std.bytes.Bytes.new()
+    for h in held {
+        fst_word(l.keys(all), l.seg.root, h.0, mut key)
+        let k = key.to_str() ?? ""
+        let v = (1.0 + h.1.to_f64().ln()) * w.of(all, k)
+        if v > 0.0 { g.size += v * v; g.terms.push((k.clone(), v)) }
+    }
+    g.size = g.size.sqrt()
+    g
+}
+
+/// Notes close to a note that has no link to them: the cosine of the notes' term weights, looked at for those
+/// that share its heaviest words. `linked` are left out.
+pub fn Index.related(x: Index, all: [u8], table: [u8], id: u32, linked: [u32]) -> Vec<Near> {
+    let out: Vec<Near> = []
+    let w = Worths { lots: lots_of(all, table), docs: 0, known: Map.new() }
+    for l in w.lots { w.docs += l.seg.docs }
+    if x.names.len() < 3 { return out }
+    let (lot, doc) = whereabouts(all, w.lots, id) ?? return out
+    let me = w.gist(all, lot, doc)
+    me.terms.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { sp(b.1.to_f32()).cmp(sp(a.1.to_f32())) } }
+    let q = Quest.new("", 24)
+    q.alike = true
+    for i in 0..std.num.min(me.terms.len(), 16) { q.ways.push(Way { word: i.to_u32(), key: me.terms[i].0.clone(), share: 1.0, df: 0 }) }
+    q.run(all, w.lots)
+    let mine: Map<str, f64> = Map.new()
+    for t in me.terms { mine.insert(t.0.clone(), t.1) }
+    let close: Vec<(f64, u32, str)> = []
+    for b in q.best {
+        if b.id == id || linked.any({ l => l == b.id }) { continue }
+        let g = w.gist(all, b.seg.to_u64(), b.doc)
+        let (sum, common, top, why): (f64, u64, f64, str) = (0.0, 0, 0.0, "")
+        for t in g.terms { if mine.get_cloned(t.0) is .Some(m) { sum += m * t.1; common += 1; if m * t.1 > top { top = m * t.1; why = t.0.clone() } } }
+        if common < 2 { continue }
+        sum /= me.size * g.size
+        if sum >= 0.08 { close.push((sum, b.id, why)) }
+    }
+    close.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { sp(b.0.to_f32()).cmp(sp(a.0.to_f32())) } }
+    for c in close[0..std.num.min(close.len(), 6)] { out.push(Near { id: c.1, title: x.title(c.1), why: c.2.clone() }) }
+    out
+}
+
+priv fn Index.title(x: Index, id: u32) -> str { if x.at.get_cloned(id) is .Some(k) { x.names[k.to_u64()].title.clone() } else { "" } }
+
+priv fn Index.find(x: Index, title: str) -> Option<u32> {
+    let key = link_key(std.bytes.of_str(title))
+    let best = NO_DOC
+    for c in x.names { if c.id < best && c.key == key { best = c.id } }
+    if best == NO_DOC { .None } else { .Some(best) }
+}
+
+/// The notes that a request is about: those it names by title, or else those with all of its words.
+pub fn Index.meant(x: Index, all: [u8], table: [u8], about: str, now: u32) -> Vec<Meant> {
+    let ids: Vec<u32> = []
+    if about == "all" { for c in x.names { ids.push(c.id) }; ids.sort_unstable() }
+    else if about == "this" { ids.push(now) }
+    else if x.find(about) is .Some(id) { ids.push(id) }
+    else {
+        // Titles with "and", "with" or a comma between them. One that is none ends it.
+        let list = std.text.replace(std.text.replace(about, " and ", ","), " with ", ",")
+        let good = true
+        for part in std.text.split(list, ",") {
+            let p = std.text.trim(part)
+            if p.len() == 0 { continue }
+            let id: Option<u32> = if p == "this" { .Some(now) } else { x.find(p) }
+            if id is .Some(i) { if !ids.contains(i) { ids.push(i) } } else { good = false; break }
+        }
+        if !good { ids = x.about(all, lots_of(all, table), about) }
+    }
+    [Meant { id, title: x.title(id) } for id in ids if x.at.contains(id)]
+}
+
+/// Notes with all the words, the ones a search would put first ahead: those that are about them when there are
+/// some, or else all.
+priv fn Index.about(x: Index, all: [u8], lots: [Lot], about: str) -> Vec<u32> {
+    let words: Vec<str> = []
+    let ask = ""
+    each_word(std.bytes.of_str(about)) { w, _, _ => if !is_one(std.bytes.of_str(w), COMMON) && !words.contains(stem(w)) { words.push(stem(w)); ask.push("$w ") } }
+    let near: Vec<u32> = []
+    let ids: Vec<u32> = []
+    if words.len() == 0 { return ids }
+    let q = Quest.new(ask, ALL_OF_THEM)
+    q.run(all, lots)
+    for b in q.best {
+        if b.worth < q.each * words.len().to_f64() { continue }
+        near.push(b.id)
+        let l = lots[b.seg.to_u64()]
+        let dwells = words.all { w => dwells_on(l, all, b.doc, w) }
+        if dwells { ids.push(b.id) }
+    }
+    if ids.len() == 0 { near } else { ids }
+}
+
+/// Whether a note is about a word, more than that it only has it: it is in the title, or one word in a hundred.
+priv fn dwells_on(l: Lot, all: [u8], doc: u32, word: str) -> bool {
+    let t = l.text(all)
+    let title: u64 = 0
+    each_word(std.bytes.of_str(l.seg.title(t, doc))) { _, _, _ => title += 1 }
+    let term = fst_find(l.keys(all), l.seg.root, std.bytes.of_str(word)) ?? return false
+    let c = Cur.open(l.seg, t, term)
+    c.seek(t, doc)
+    if c.doc != doc { return false }
+    let at: Vec<u32> = []
+    c.spots(t, mut at)
+    let length = l.seg.length(t, doc).to_u64()
+    at[0].to_u64() < title || at.len() * 100 + title >= length
+}

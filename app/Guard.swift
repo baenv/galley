@@ -108,6 +108,7 @@ extension App {
         let places = Secrets.places(of: words, chosen: r, in: editor.string)
         editor.steady { for at in places.reversed() { editor.put(Secrets.mark(name), in: at, name: "Hide Secret") } }
         // The name of the file is made of the title, and the secret may have stood there.
+        hid = true
         nameAfterTitle()
         strip.say("It is in the Keychain of this Mac now, as \(name). The note only holds the name\(places.count > 1 ? ", in \(places.count) places" : "").")
         guard let id = now, let file = store.url(id)?.lastPathComponent else { return }

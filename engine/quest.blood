@@ -1,0 +1,254 @@
+/// A search over all segments, one after the other, with one list of the best. It is Block-Max WAND: what a
+/// block of a list can be worth at most is known without opening it, and what cannot get among the best is
+/// stepped over. The best are the same, to the order, as if every note had been weighed.
+///
+/// A note is worth, for each word it has, a sum so large that a note with more of the words always comes first,
+/// and BM25. Words in a row, and a title that begins with them, add to that.
+namespace galley
+
+/// A word of the index that answers a word of the question.
+struct Way { word: u32, key: str, share: f64, df: u64, idf: f64 = 0.0 }
+
+@derive(Copy)
+pub struct Best { id: u32, worth: f64, seg: u32, doc: u32 }
+
+pub struct Quest {
+    words: Vec<str>, open: bool
+    ways: Vec<Way>
+    /// Beginnings that match the unfinished word, while they are gathered.
+    priv more: Map<str, u64>
+    docs: u64 = 0, total: u64 = 0
+    /// Only what the words are worth, for notes that are alike.
+    alike: bool = false
+    most: u64, best: Vec<Best>
+    each: f64 = 0.0, sum: f64 = 0.0, mean: f64 = 1.0
+    /// How many notes were weighed, for the tests.
+    weighed: u64 = 0
+}
+
+pub fn Quest.new(query: str, most: u64) -> Quest {
+    let q = Quest { words: [], open: !query.ends_with(" "), ways: [], more: Map.new(), most, best: [] }
+    each_word(std.bytes.of_str(query)) { w, _, _ => q.words.push(w.clone()) }
+    for i in 0..q.words.len() { q.ways.push(Way { word: i.to_u32(), key: stem(q.words[i]), share: 1.0, df: 0 }) }
+    q
+}
+
+/// The unfinished word of the question, if there is one that is long enough.
+priv fn Quest.start(q: Quest) -> Option<str> { if q.open && q.words.len() > 0 && q.words[q.words.len() - 1].len() >= 2 { .Some(q.words[q.words.len() - 1].clone()) } else { .None } }
+
+const MOST_WAYS: u64 = 64
+
+/// First every segment is shown to `meet`, then every one to `count`, and after `ready` every one to `search`.
+pub fn Quest.meet(mut q: Quest, t: [u8]) {
+    let .Some(s) = Seg.read(t) else { return }
+    q.docs += s.docs
+    q.total += s.total
+    let .Some(w) = q.start() else { return }
+    let words = t[s.words..s.table]
+    let (from, to) = fst_range(words, s.root, std.bytes.of_str(w))
+    // The most used of them stand for all.
+    let top: Vec<(u64, u32)> = []
+    for i in from..to {
+        let df = s.list(t, i).0
+        if top.len() == MOST_WAYS && df <= top[top.len() - 1].0 { continue }
+        let at = top.len()
+        top.push((df, i))
+        while at > 0 && top[at - 1].0 < df { top[at] = top[at - 1]; at -= 1 }
+        top[at] = (df, i)
+        if top.len() > MOST_WAYS { top.truncate(MOST_WAYS) }
+    }
+    let key = std.bytes.Bytes.new()
+    for x in top { fst_word(words, s.root, x.1, mut key); let k = key.to_str() ?? ""; q.more.insert(k.clone(), (q.more.get_cloned(k) ?? 0) + x.0) }
+}
+
+/// Settles which beginnings count, before the first `count`.
+pub fn Quest.choose(mut q: Quest) {
+    if q.words.len() == 0 { return }
+    let last = (q.words.len() - 1).to_u32()
+    let exact = stem(q.words[last.to_u64()])
+    let all = std.mem.replace(mut q.more, Map.new()).into_entries()
+    all.sort_by { a, b => if a.1 == b.1 { a.0.cmp(b.0) } else { b.1.cmp(a.1) } }
+    for x in all { if x.0 != exact && q.ways.len() < q.words.len() + MOST_WAYS { q.ways.push(Way { word: last, key: x.0.clone(), share: 0.7, df: 0 }) } }
+}
+
+pub fn Quest.count(mut q: Quest, t: [u8]) {
+    let .Some(s) = Seg.read(t) else { return }
+    for w in mut q.ways { if fst_find(t[s.words..s.table], s.root, std.bytes.of_str(w.key)) is .Some(i) { w.df += s.list(t, i).0 } }
+}
+
+pub fn idf_of(docs: u64, df: u64) -> f64 { (1.0f64 + (docs.to_f64() - df.to_f64() + 0.5) / (df.to_f64() + 0.5)).ln() }
+
+pub fn Quest.ready(mut q: Quest) {
+    q.mean = std.num.max(1.0, q.total.to_f64() / std.num.max(q.docs, 1).to_f64())
+    let top = [0.0f64 for _ in 0..q.words.len()]
+    for w in mut q.ways {
+        w.idf = idf_of(q.docs, w.df) * w.share
+        if w.df > 0 && !q.alike && w.idf > top[w.word.to_u64()] { top[w.word.to_u64()] = w.idf }
+    }
+    q.sum = 0.0
+    for x in top { q.sum += x }
+    q.each = if q.alike { 0.0 } else { 4.0 * q.sum + 1.0 }
+}
+
+@inline
+priv fn Quest.worth(q: Quest, idf: f64, weight: u32, length: u32) -> f64 {
+    let w = weight.to_f64()
+    idf * w * 2.2 / (w + 1.2 * (0.25 + 0.75 * length.to_f64() / q.mean))
+}
+
+/// The lists for one word of the question. A note counts by the best of them.
+priv struct Group { word: u32, curs: Vec<Cur>, idfs: Vec<f64>, most: f64, doc: u32 }
+
+/// What sums can be off by in their last digits.
+const HAIR: f64 = 0.000001
+
+priv fn Group.seek(mut g: Group, t: [u8], to: u32) {
+    let d = NO_DOC
+    for c in mut g.curs { c.seek(t, to); if c.doc < d { d = c.doc } }
+    g.doc = d
+}
+
+/// With this many asked for, all are kept, and put in order at the end.
+pub const ALL_OF_THEM: u64 = 0xFFFF_FFFF
+
+/// Adds a note to the best. True when it got among them.
+priv fn Quest.keep(mut q: Quest, b: Best) {
+    if q.most == ALL_OF_THEM { q.best.push(b); return }
+    let at = q.best.len()
+    while at > 0 && (q.best[at - 1].worth < b.worth || q.best[at - 1].worth == b.worth && q.best[at - 1].id > b.id) { at -= 1 }
+    if at >= q.most { return }
+    q.best.push(b)
+    let k = q.best.len() - 1
+    while k > at { q.best.swap(k, k - 1); k -= 1 }
+    if q.best.len() > q.most { q.best.truncate(q.most) }
+}
+
+/// What a note must be worth to get among the best.
+@inline
+priv fn Quest.bar(q: Quest) -> f64 { if q.best.len() < q.most { -1.0 } else { q.best[q.best.len() - 1].worth } }
+
+/// Searches a segment. `every` weighs every note that has one of the words, to compare with.
+pub fn Quest.search(mut q: Quest, number: u32, t: [u8], dead: [u8], every: bool) {
+    let .Some(s) = Seg.read(t) else { return }
+    if s.docs == 0 || q.most == 0 { return }
+    let groups: Vec<Group> = []
+    let words = if q.alike { q.ways.len() } else { q.words.len() }
+    for i in 0..words {
+        let g = Group { word: i.to_u32(), curs: [], idfs: [], most: 0.0, doc: NO_DOC }
+        for k in 0..q.ways.len() {
+            if (if q.alike { k } else { q.ways[k].word.to_u64() }) != i { continue }
+            if fst_find(t[s.words..s.table], s.root, std.bytes.of_str(q.ways[k].key)) is .Some(term) {
+                let c = Cur.open(s, t, term)
+                let idf = q.ways[k].idf
+                let most = 0.0f64
+                if c.blocks == 1 { most = q.worth(idf, c.most, c.least) }
+                else { for b in 0..c.blocks { let h = c.base + 16 * b; let w = q.worth(idf, std.bytes.load_u32_le(t, h + 8), std.bytes.load_u32_le(t, h + 12)); if w > most { most = w } } }
+                if most > g.most { g.most = most }
+                if c.doc < g.doc { g.doc = c.doc }
+                g.curs.push(move c)
+                g.idfs.push(idf)
+            }
+        }
+        if g.curs.len() > 0 { g.most += q.each; groups.push(move g) }
+    }
+    let real = groups.len()
+    if real == 0 { return }
+    // Only a note with all the words can have them in a row, or begin with them. Titles that begin with the first
+    // word are a list of their own, so what that adds is hoped for only where it can be.
+    let extra = if q.alike || real < q.words.len() || real == 1 { 0.0 } else { 0.5 * q.sum }
+    if !q.alike && real == q.words.len() {
+        let g = Group { word: NO_DOC, curs: [], idfs: [], most: q.sum, doc: NO_DOC }
+        for w in q.ways {
+            if w.word != 0 { continue }
+            if fst_find(t[s.words..s.table], s.root, std.bytes.of_str("^${w.key}")) is .Some(term) { let c = Cur.open(s, t, term); if c.doc < g.doc { g.doc = c.doc }; g.curs.push(move c) }
+        }
+        if g.curs.len() > 0 { groups.push(move g) }
+    }
+    let n = groups.len()
+    let order = [i for i in 0..n]
+    let (first, more): (Vec<u32>, Vec<u32>) = ([], [])
+    loop {
+        for i in 1..n { let k = i; while k > 0 && groups[order[k]].doc < groups[order[k - 1]].doc { order.swap(k, k - 1); k -= 1 } }
+        let bar = q.bar() - HAIR
+        // The first note that could be worth enough: the lists up to `p` are needed for it.
+        let (p, sum, have) = (0u64, 0.0f64, 0u64)
+        while p < n {
+            sum += groups[order[p]].most
+            if order[p] < real { have += 1 }
+            if every || sum + (if have == real { extra } else { 0.0 }) >= bar { break }
+            p += 1
+        }
+        if p == n { return }
+        let doc = groups[order[p]].doc
+        if doc == NO_DOC { return }
+        while p + 1 < n && groups[order[p + 1]].doc == doc { p += 1; if order[p] < real { have += 1 } }
+        if !every && bar > 0.0 {
+            let end = NO_DOC
+            let could = if have == real { extra } else { 0.0 }
+            for k in 0..p + 1 {
+                let top = 0.0f64
+                let any = false
+                for c in 0..groups[order[k]].curs.len() {
+                    let (w, least, last) = groups[order[k]].curs[c].peek(t, doc)
+                    if last == NO_DOC { continue }
+                    any = true
+                    if last < end { end = last }
+                    if order[k] >= real { continue }
+                    let v = q.worth(groups[order[k]].idfs[c], w, least)
+                    if v > top { top = v }
+                }
+                if any { could += if order[k] < real { top + q.each } else { q.sum } }
+            }
+            if could < bar {
+                // Nothing up to the end of these blocks, or to where the next word comes in, is worth enough.
+                let to = if end == NO_DOC { doc + 1 } else { end + 1 }
+                if p + 1 < n && groups[order[p + 1]].doc < to { to = groups[order[p + 1]].doc }
+                if to <= doc { to = doc + 1 }
+                for k in 0..p + 1 { groups[order[k]].seek(t, to) }
+                continue
+            }
+        }
+        if groups[order[0]].doc < doc {
+            for k in 0..p + 1 { if groups[order[k]].doc < doc { groups[order[k]].seek(t, doc) } }
+            continue
+        }
+        if !is_out(dead, doc) {
+            q.weighed += 1
+            let length = s.length(t, doc)
+            let worth = 0.0f64
+            // Always added up in the same order, or the last digit would hang on the way here.
+            for g in groups[0..real] {
+                if g.doc != doc { continue }
+                let top = 0.0f64
+                for c in 0..g.curs.len() { if g.curs[c].doc == doc { let v = q.worth(g.idfs[c], g.curs[c].weights[g.curs[c].i], length); if v > top { top = v } } }
+                worth += top + q.each
+            }
+            if have == real && !q.alike && real == q.words.len() { worth += q.row(groups[0..real], t, doc, mut first, mut more) }
+            if worth >= bar { q.keep(Best { id: s.id(t, doc), worth, seg: number, doc }) }
+        }
+        for k in 0..p + 1 { groups[order[k]].seek(t, doc + 1) }
+    }
+}
+
+/// What it adds that the words stand in a row in a note, or begin its title. `groups` are in the order of the words.
+priv fn Quest.row(q: Quest, groups: [Group], t: [u8], doc: u32, mut at: Vec<u32>, mut next: Vec<u32>) -> f64 {
+    at.clear()
+    for c in groups[0].curs { if c.doc == doc { c.spots(t, mut at) } }
+    if groups[0].curs.len() > 1 { at.sort_unstable() }
+    for i in 1..groups.len() {
+        next.clear()
+        for c in groups[i].curs { if c.doc == doc { c.spots(t, mut next) } }
+        if groups[i].curs.len() > 1 { next.sort_unstable() }
+        // Both are in order, so one walk along them is enough.
+        let (k, kept): (u64, u64) = (0, 0)
+        for j in 0..at.len() {
+            let x = at[j]
+            while k < next.len() && next[k] < x + i.to_u32() { k += 1 }
+            if k < next.len() && next[k] == x + i.to_u32() { at[kept] = x; kept += 1 }
+        }
+        at.truncate(kept)
+        if at.len() == 0 { return 0.0 }
+    }
+    let begins = at.contains(0)
+    (if begins { q.sum } else { 0.0 }) + (if groups.len() > 1 { 0.5 * q.sum } else { 0.0 })
+}

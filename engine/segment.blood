@@ -1,0 +1,466 @@
+/// A segment: a part of the index as one row of bytes that is made once and never changed. Notes stand in it in
+/// the order of their ids, words in the order of the alphabet.
+///
+/// Head (96 bytes), lists of notes for each word, the words (fst.blood), a table with 12 bytes to a word, ids and
+/// lengths of the notes, a record for each note, where the records start, and eight bytes to spare.
+/// A list is cut into blocks of 128 notes. In front of it stand, for each block, its last note, where it ends, the
+/// highest weight and the shortest note in it: enough to know what a block can be worth without opening it.
+namespace galley
+
+const MAGIC: u64 = 0x3158_4559_454C_4C47
+const BLOCK: u64 = 128
+const SEG_HEAD: u64 = 96
+pub const NO_DOC: u32 = 0xFFFF_FFFF
+
+/// Where the parts of a segment are.
+@derive(Copy)
+pub struct Seg { docs: u64, terms: u64, total: u64, words: u64, root: u64, table: u64, ids: u64, lens: u64, recs: u64 }
+
+priv fn head_sum(t: [u8]) -> u64 {
+    let h: u64 = 0x9E37_79B9_7F4A_7C15
+    for i in 0..(SEG_HEAD - 8) / 8 { h = (h ^ std.bytes.load_u64_le(t, i * 8)).wrapping_mul(0xBF58_476D_1CE4_E5B9); h = h ^ (h >> 29) }
+    h
+}
+
+/// Reads the head. Nothing when these are not the bytes of a whole segment.
+pub fn Seg.read(t: [u8]) -> Option<Seg> {
+    if t.len() < SEG_HEAD + 8 || std.bytes.load_u64_le(t, 0) != MAGIC || std.bytes.load_u64_le(t, 80) != t.len() || std.bytes.load_u64_le(t, 88) != head_sum(t) { return .None }
+    let w = [std.bytes.load_u64_le(t, 8 * i) for i in 0..10]
+    .Some(Seg { docs: w[1], terms: w[2], total: w[3], words: w[4], root: w[5], table: w[6], ids: w[7], lens: w[8], recs: w[9] })
+}
+
+@inline
+pub fn Seg.id(s: Seg, t: [u8], d: u32) -> u32 { std.bytes.load_u32_le(t, s.ids + 4 * d.to_u64()) }
+@inline
+pub fn Seg.length(s: Seg, t: [u8], d: u32) -> u32 { std.bytes.load_u32_le(t, s.lens + 4 * d.to_u64()) }
+
+/// How many notes have a word, and where their list is.
+@inline
+pub fn Seg.list(s: Seg, t: [u8], term: u32) -> (u64, u64) {
+    let at = s.table + 12 * term.to_u64()
+    (std.bytes.load_u32_le(t, at).to_u64(), SEG_HEAD + std.bytes.load_u64_le(t, at + 4))
+}
+
+/// The place of a note, by its id.
+pub fn Seg.place(s: Seg, t: [u8], id: u32) -> Option<u32> {
+    let (low, high) = (0u64, s.docs)
+    while low < high {
+        let mid = (low + high) / 2
+        if s.id(t, mid.to_u32()) < id { low = mid + 1 } else { high = mid }
+    }
+    if low < s.docs && s.id(t, low.to_u32()) == id { .Some(low.to_u32()) } else { .None }
+}
+
+/// What is kept of a note besides its words' places.
+pub struct Record { title: str, print: Vec<u8>, terms: Vec<(u32, u32)> }
+
+const PRINT: u64 = 16
+
+pub fn Seg.title(s: Seg, t: [u8], d: u32) -> str {
+    let at = std.bytes.load_u64_le(t, s.recs + 8 * d.to_u64()) + PRINT
+    let n = var_at(t, mut at)
+    std.text.from_utf8_lossy(t[at..at + n])
+}
+
+/// The print of the text a note had when it was taken in.
+pub fn Seg.print(s: Seg, t: [u8], d: u32) -> [u8] {
+    let at = std.bytes.load_u64_le(t, s.recs + 8 * d.to_u64())
+    t[at..at + PRINT]
+}
+
+/// The words of a note, by number, with their weights.
+pub fn Seg.held(s: Seg, t: [u8], d: u32, mut out: Vec<(u32, u32)>) {
+    out.clear()
+    let at = std.bytes.load_u64_le(t, s.recs + 8 * d.to_u64()) + PRINT
+    let title = var_at(t, mut at)
+    at += title
+    let n = var_at(t, mut at)
+    let term: u64 = 0
+    for _ in 0..n {
+        term += var_at(t, mut at)
+        out.push((term.to_u32(), var_at(t, mut at).to_u32()))
+    }
+}
+
+@inline
+pub fn is_out(dead: [u8], d: u32) -> bool { dead.len() > 0 && (dead[(d >> 3).to_u64()] >> (d & 7).to_u8()) & 1 == 1 }
+
+// Reading a list
+
+/// A place in the list of one word.
+pub struct Cur {
+    df: u64, base: u64, blocks: u64
+    /// The open block, what is in it, and the place there.
+    block: u64, i: u64, docs: Vec<u32>, weights: Vec<u32>, spots: u64
+    doc: u32
+    /// The block last looked at without opening it, and for a list of one block what it can be worth.
+    seen: u64, most: u32, least: u32
+}
+
+pub fn Cur.open(s: Seg, t: [u8], term: u32) -> Cur {
+    let (df, base) = s.list(t, term)
+    let c = Cur { df, base, blocks: (df + BLOCK - 1) / BLOCK, block: 0, i: 0, docs: [], weights: [], spots: 0, doc: 0, seen: 0, most: 0, least: NO_DOC }
+    c.unlock(t)
+    c.doc = c.docs[0]
+    if c.blocks == 1 {
+        for w in c.weights { if w > c.most { c.most = w } }
+        for d in c.docs { let n = s.length(t, d); if n < c.least { c.least = n } }
+    }
+    c
+}
+
+@inline
+priv fn Cur.last(c: Cur, t: [u8], b: u64) -> u32 { if c.blocks == 1 { c.docs[c.docs.len() - 1] } else { std.bytes.load_u32_le(t, c.base + 16 * b) } }
+
+/// Opens the block the place is in.
+priv fn Cur.unlock(mut c: Cur, t: [u8]) {
+    let n = std.num.min(BLOCK, c.df - c.block * BLOCK)
+    let at = c.base
+    if c.blocks > 1 { at += 16 * c.blocks; if c.block > 0 { at += std.bytes.load_u32_le(t, c.base + 16 * (c.block - 1) + 4).to_u64() } }
+    let (a, b) = (t[at].to_u64(), t[at + 1].to_u64())
+    at += 2
+    unpack(t, at, n, a, mut c.docs)
+    at += (n * a + 7) / 8
+    unpack(t, at, n, b, mut c.weights)
+    c.spots = at + (n * b + 7) / 8
+    let next: u32 = if c.block > 0 { c.last(t, c.block - 1) + 1 } else { 0 }
+    for i in 0..n { let d = c.docs[i] + next; c.docs[i] = d; c.weights[i] += 1; next = d + 1 }
+    c.i = 0
+}
+
+/// Goes on to the first note from `to` on.
+pub fn Cur.seek(mut c: Cur, t: [u8], to: u32) {
+    if c.doc >= to { return }
+    let b = c.block
+    if c.blocks > 1 { while b < c.blocks && c.last(t, b) < to { b += 1 } }
+    else if c.docs[c.docs.len() - 1] < to { b = 1 }
+    if b == c.blocks { c.doc = NO_DOC; return }
+    if b != c.block { c.block = b; c.unlock(t) }
+    while c.docs[c.i] < to { c.i += 1 }
+    c.doc = c.docs[c.i]
+}
+
+/// The highest weight, the shortest note and the last note of the block that `to` would be in, without opening
+/// it. The last note is NO_DOC past the end.
+pub fn Cur.peek(mut c: Cur, t: [u8], to: u32) -> (u32, u32, u32) {
+    if c.doc == NO_DOC { return (0, 1, NO_DOC) }
+    if c.blocks == 1 { return if c.docs[c.docs.len() - 1] < to { (0, 1, NO_DOC) } else { (c.most, c.least, c.docs[c.docs.len() - 1]) } }
+    if c.seen < c.block { c.seen = c.block }
+    while c.seen < c.blocks && std.bytes.load_u32_le(t, c.base + 16 * c.seen) < to { c.seen += 1 }
+    if c.seen == c.blocks { return (0, 1, NO_DOC) }
+    let at = c.base + 16 * c.seen
+    (std.bytes.load_u32_le(t, at + 8), std.bytes.load_u32_le(t, at + 12), std.bytes.load_u32_le(t, at))
+}
+
+/// Adds where the word stands in the note at the place.
+pub fn Cur.spots(c: Cur, t: [u8], mut out: Vec<u32>) {
+    let at = c.spots
+    for k in 0..c.i + 1 {
+        let n = var_at(t, mut at)
+        let p: u64 = 0
+        for _ in 0..n { p += var_at(t, mut at); if k == c.i { out.push(p.to_u32()) } }
+    }
+}
+
+// Writing
+
+/// Writes a segment, word by word.
+struct Press {
+    docs: u64, lens: Vec<u32>
+    out: std.bytes.Bytes, table: std.bytes.Bytes, words: Fst
+    count: u32, total: u64
+}
+
+fn Press.new(move lens: Vec<u32>) -> Press {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..SEG_HEAD / 8 { out.push_u64_le(0) }
+    let total: u64 = 0
+    for n in lens { total += n.to_u64() }
+    Press { docs: lens.len(), lens: move lens, out: move out, table: std.bytes.Bytes.new(), words: Fst.new(), count: 0, total }
+}
+
+/// Writes the list of the next word: for each note its place, its weight, how many spots, and the spots.
+fn Press.term(mut p: Press, key: [u8], list: [u32]) {
+    let starts: Vec<u64> = []
+    let at: u64 = 0
+    while at < list.len() { starts.push(at); at += 3 + list[at + 2].to_u64() }
+    let df = starts.len()
+    let blocks = (df + BLOCK - 1) / BLOCK
+    let base = p.out.len()
+    p.table.push_u32_le(df.to_u32())
+    p.table.push_u64_le(base - SEG_HEAD)
+    if blocks > 1 { for _ in 0..blocks * 2 { p.out.push_u64_le(0) } }
+    let first = p.out.len()
+    let next: u32 = 0
+    let docs: Vec<u32> = []
+    let weights: Vec<u32> = []
+    for b in 0..blocks {
+        docs.clear()
+        weights.clear()
+        let (most, least): (u32, u32) = (0, NO_DOC)
+        let (from, to) = (b * BLOCK, std.num.min(df, (b + 1) * BLOCK))
+        for i in from..to {
+            let d = list[starts[i]]
+            let w = list[starts[i] + 1]
+            docs.push(d - next)
+            weights.push(w - 1)
+            next = d + 1
+            if w > most { most = w }
+            if p.lens[d.to_u64()] < least { least = p.lens[d.to_u64()] }
+        }
+        let (x, y) = (bits_for(docs), bits_for(weights))
+        p.out.push_byte(x.to_u8())
+        p.out.push_byte(y.to_u8())
+        pack(mut p.out, docs, x)
+        pack(mut p.out, weights, y)
+        for i in from..to {
+            let s = starts[i]
+            let n = list[s + 2].to_u64()
+            put_var(mut p.out, n)
+            let was: u32 = 0
+            for k in 0..n { put_var(mut p.out, (list[s + 3 + k] - was).to_u64()); was = list[s + 3 + k] }
+        }
+        if blocks > 1 {
+            let h = base + 16 * b
+            p.out.put_u32_le(h, next - 1)
+            p.out.put_u32_le(h + 4, (p.out.len() - first).to_u32())
+            p.out.put_u32_le(h + 8, most)
+            p.out.put_u32_le(h + 12, least)
+        }
+    }
+    p.words.add(key)
+    p.count += 1
+}
+
+/// Writes what follows the lists, and hands the bytes over. `record` writes what is kept of a note.
+fn Press.finish(mut p: Press, ids: [u32], record: (u64, mut std.bytes.Bytes) -> ()) -> std.bytes.Bytes {
+    let words = p.out.len()
+    let root = if p.count > 0 { p.words.finish() } else { p.words.out.push_byte(0); 0 }
+    p.out.push_bytes(p.words.out.view_of())
+    let table = p.out.len()
+    p.out.push_bytes(p.table.view_of())
+    let at = p.out.len()
+    for i in ids { p.out.push_u32_le(i) }
+    let lens = p.out.len()
+    for n in p.lens { p.out.push_u32_le(n) }
+    let starts: Vec<u64> = []
+    for d in 0..ids.len() { starts.push(p.out.len()); record(d, mut p.out) }
+    let recs = p.out.len()
+    for s in starts { p.out.push_u64_le(s) }
+    p.out.push_u64_le(0)
+    let head: Vec<u64> = [MAGIC, p.docs, p.count.to_u64(), p.total, words, root, table, at, lens, recs, p.out.len()]
+    for i in 0..head.len() { p.out.put_u64_le(8 * i, head[i]) }
+    p.out.put_u64_le(88, head_sum(p.out.view_of()))
+    std.mem.replace(mut p.out, std.bytes.Bytes.new())
+}
+
+// From notes
+
+priv struct Taken { id: u32, length: u32, title: str, print: Vec<u8>, terms: Vec<(u32, u32)> }
+
+/// Notes on their way into a segment. They have to come in the order of their ids.
+pub struct Batch {
+    priv notes: Vec<Taken>, priv terms: Map<str, u32>, priv words: Vec<str>
+    /// For each word its list as `Press.term` takes it, and where the last note in it starts.
+    priv lists: Vec<Vec<u32>>, priv last: Vec<(u32, u64)>
+}
+
+pub fn Batch.new() -> Batch { Batch { notes: [], terms: Map.new(), words: [], lists: [], last: [] } }
+
+/// Words for whole titles, which [[links]] name. No word of a text starts with a bracket, nor
+/// with ^, which marks the first word of a title.
+pub fn link_key(title: [u8]) -> str { "[${std.text.trim(folded(title).to_str() ?? "")}" }
+
+priv fn Batch.stands(mut b: Batch, word: str, weight: u32, spot: Option<u32>) {
+    let doc = b.notes.len().to_u32()
+    let t = if b.terms.get_cloned(word) is .Some(t) { t.to_u64() } else {
+        let t = b.words.len()
+        b.terms.insert(word.clone(), t.to_u32())
+        b.words.push(word.clone())
+        b.lists.push([])
+        b.last.push((NO_DOC, 0))
+        t
+    }
+    if b.last[t].0 != doc { b.last[t] = (doc, b.lists[t].len()); b.lists[t].push(doc); b.lists[t].push(0); b.lists[t].push(0) }
+    let at = b.last[t].1
+    b.lists[t][at + 1] += weight
+    if spot is .Some(s) { b.lists[t][at + 2] += 1; b.lists[t].push(s) }
+}
+
+/// Takes a note in. `file` is what its file is called, which is its title when the text has none. The title's
+/// words count four times and stand in front, so a word at spot 0 begins the title.
+pub fn Batch.add(mut b: Batch, id: u32, file: str, print: [u8], source: [u8]) {
+    let n = Note.read(source, Names.none(), id)
+    let title = if n.title.len() > 0 { n.title.clone() } else { file.clone() }
+    let text = n.plain()
+    let spot: u32 = 0
+    let mine: Vec<str> = []
+    each_word(std.bytes.of_str(title)) { w, _, _ => mine.push(stem(w)) }
+    if mine.len() > 0 { b.stands("^${mine[0]}", 1, .None) }
+    for w in mine { b.stands(w, 4, .Some(spot)); spot += 1 }
+    spot += 1
+    mine.clear()
+    each_word(std.bytes.of_str(text)) { w, _, _ => mine.push(stem(w)) }
+    for w in mine { b.stands(w, 1, .Some(spot)); spot += 1 }
+    let seen: Map<str, bool> = Map.new()
+    for l in n.links {
+        if !(l.kind is .Written) { continue }
+        let k = link_key(n.text.view_of()[l.from..l.to])
+        if !seen.contains(k) { b.stands(k, 1, .None); seen.insert(k, true) }
+    }
+    let p = print.to_vec()
+    while p.len() < PRINT { p.push(0) }
+    p.truncate(PRINT)
+    b.notes.push(Taken { id, length: spot - 1, title, print: p, terms: [] })
+}
+
+/// The bytes of a segment with all notes taken in.
+pub fn Batch.finish(mut b: Batch) -> std.bytes.Bytes {
+    let order = [i.to_u32() for i in 0..b.words.len()]
+    order.sort_unstable_by { x, y => b.words[x.to_u64()].cmp(b.words[y.to_u64()]) }
+    let p = Press.new([n.length for n in b.notes])
+    for number in 0..order.len() {
+        let t = order[number].to_u64()
+        p.term(std.bytes.of_str(b.words[t]), b.lists[t])
+        if b.words[t].starts_with("[") || b.words[t].starts_with("^") { continue }
+        let at: u64 = 0
+        while at < b.lists[t].len() {
+            b.notes[b.lists[t][at].to_u64()].terms.push((number.to_u32(), b.lists[t][at + 1]))
+            at += 3 + b.lists[t][at + 2].to_u64()
+        }
+    }
+    let ids = [n.id for n in b.notes]
+    p.finish(ids) { d, mut out => put_record(mut out, std.bytes.of_str(b.notes[d].title), b.notes[d].print, b.notes[d].terms) }
+}
+
+priv fn put_record(mut out: std.bytes.Bytes, title: [u8], print: [u8], terms: [(u32, u32)]) {
+    out.push_bytes(print)
+    put_var(mut out, title.len())
+    out.push_bytes(title)
+    put_var(mut out, terms.len())
+    let was: u32 = 0
+    for x in terms { put_var(mut out, (x.0 - was).to_u64()); put_var(mut out, x.1.to_u64()); was = x.0 }
+}
+
+// Making one of several
+
+/// Where a segment lies among the bytes the app holds, and the bits of its notes that are out.
+@derive(Copy)
+pub struct Lot { seg: Seg, from: u64, to: u64, dead_from: u64, dead_to: u64 }
+
+@inline
+pub fn Lot.text(p: Lot, all: [u8]) -> [u8] { all[p.from..p.to] }
+@inline
+pub fn Lot.keys(p: Lot, all: [u8]) -> [u8] { all[p.from + p.seg.words..p.from + p.seg.table] }
+@inline
+pub fn Lot.dead(p: Lot, all: [u8]) -> [u8] { all[p.dead_from..p.dead_to] }
+
+/// How many notes are not out.
+pub fn Lot.live(l: Lot, all: [u8]) -> u64 {
+    let out: u64 = 0
+    for b in l.dead(all) { out += b.popcount().to_u64() }
+    l.seg.docs - out
+}
+
+/// Reads which segments there are: for each where it lies and how long it is, and the same of its bits. What is
+/// no segment is left out.
+pub fn lots_of(all: [u8], table: [u8]) -> Vec<Lot> {
+    let out: Vec<Lot> = []
+    for i in 0..table.len() / 32 {
+        let w = [std.bytes.load_u64_le(table, i * 32 + 8 * k) for k in 0..4]
+        if Seg.read(all[w[0]..w[0] + w[1]]) is .Some(seg) { out.push(Lot { seg, from: w[0], to: w[0] + w[1], dead_from: w[2], dead_to: w[2] + w[3] }) }
+    }
+    out
+}
+
+/// One segment of several, without the notes that are out. When an id is in more than one, all but one of them
+/// have to be out.
+pub fn segments_as_one(all: [u8], parts: [Lot]) -> std.bytes.Bytes {
+    let segs = [p.seg for p in parts]
+    let n = segs.len()
+    // The notes in the order of their ids; `to` says what the place of a note becomes.
+    let ids: Vec<u32> = []
+    let lens: Vec<u32> = []
+    let from: Vec<(u32, u32)> = []
+    let to: Vec<Vec<u32>> = [[NO_DOC for _ in 0..s.docs] for s in segs]
+    let at = [0u32 for _ in 0..n]
+    loop {
+        let (best, id) = (n, NO_DOC)
+        for i in 0..n {
+            while at[i].to_u64() < segs[i].docs && is_out(parts[i].dead(all), at[i]) { at[i] += 1 }
+            if at[i].to_u64() < segs[i].docs { let x = segs[i].id(parts[i].text(all), at[i]); if best == n || x < id { best = i; id = x } }
+        }
+        if best == n { break }
+        to[best][at[best].to_u64()] = ids.len().to_u32()
+        ids.push(id)
+        lens.push(segs[best].length(parts[best].text(all), at[best]))
+        from.push((best.to_u32(), at[best]))
+        at[best] += 1
+    }
+    let p = Press.new(lens)
+    // The words of all, in order, each with the lists of those that have it.
+    let numbers: Vec<Vec<u32>> = [[NO_DOC for _ in 0..s.terms] for s in segs]
+    let keys: Vec<std.bytes.Bytes> = []
+    for i in 0..n { let k = std.bytes.Bytes.new(); if segs[i].terms > 0 { fst_word(parts[i].keys(all), segs[i].root, 0, mut k) }; keys.push(move k) }
+    let term = [0u32 for _ in 0..n]
+    let lists: Vec<Vec<u32>> = [[] for _ in 0..n]
+    let one: Vec<u32> = []
+    let key = std.bytes.Bytes.new()
+    loop {
+        let least = n
+        for i in 0..n { if term[i].to_u64() < segs[i].terms && (least == n || std.bytes.cmp(keys[i].view_of(), keys[least].view_of()) is .Less) { least = i } }
+        if least == n { break }
+        key.clear()
+        key.push_bytes(keys[least].view_of())
+        let (have, only): (u64, u64) = (0, 0)
+        for i in 0..n {
+            lists[i].clear()
+            if term[i].to_u64() >= segs[i].terms || keys[i].view_of() != key.view_of() { continue }
+            listed(segs[i], parts[i].text(all), term[i], to[i], mut lists[i])
+            if lists[i].len() > 0 { have += 1; only = i }
+            numbers[i][term[i].to_u64()] = p.count
+            term[i] += 1
+            if term[i].to_u64() < segs[i].terms { fst_word(parts[i].keys(all), segs[i].root, term[i], mut keys[i]) }
+        }
+        if have == 0 { continue }
+        if have == 1 { p.term(key.view_of(), lists[only]); continue }
+        one.clear()
+        let k = [0u64 for _ in 0..n]
+        loop {
+            let (best, doc) = (n, NO_DOC)
+            for i in 0..n { if k[i] < lists[i].len() && lists[i][k[i]] < doc { best = i; doc = lists[i][k[i]] } }
+            if best == n { break }
+            let end = k[best] + 3 + lists[best][k[best] + 2].to_u64()
+            for j in k[best]..end { one.push(lists[best][j]) }
+            k[best] = end
+        }
+        p.term(key.view_of(), one)
+    }
+    let held: Vec<(u32, u32)> = []
+    p.finish(ids) { d, mut out =>
+        let (i, was) = (from[d].0.to_u64(), from[d].1)
+        segs[i].held(parts[i].text(all), was, mut held)
+        for h in mut held { h.0 = numbers[i][h.0.to_u64()] }
+        put_record(mut out, std.bytes.of_str(segs[i].title(parts[i].text(all), was)), segs[i].print(parts[i].text(all), was), held)
+    }
+}
+
+/// The list of a word as `Press.term` takes it, with the places the notes get.
+priv fn listed(s: Seg, t: [u8], term: u32, to: [u32], mut out: Vec<u32>) {
+    let c = Cur.open(s, t, term)
+    let done: u64 = 0
+    loop {
+        let at = c.spots
+        for i in 0..c.docs.len() {
+            let d = to[c.docs[i].to_u64()]
+            let n = var_at(t, mut at)
+            if d != NO_DOC { out.push(d); out.push(c.weights[i]); out.push(n.to_u32()) }
+            let p: u64 = 0
+            for _ in 0..n { p += var_at(t, mut at); if d != NO_DOC { out.push(p.to_u32()) } }
+        }
+        done += c.docs.len()
+        if done >= c.df { break }
+        c.block += 1
+        c.unlock(t)
+    }
+}

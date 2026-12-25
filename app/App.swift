@@ -60,9 +60,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var pictures: [String: CGImage] = [:], missing: Set<String> = []
 
     var titles: [UInt32: Shelf.Title] = [:]
-    private var known = ""
+    /// Whether something was put away just now whose letters must leave the index on disk.
+    var hid = false
     private var hits: [Shelf.Hit]?
-    private var near = Shelf.Kin()
     private var started = false
     private var saver: Timer?, pauser: Timer?
     private var asked: Set<String> = []
@@ -116,7 +116,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         if shown { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
         layOut()
         listen()
-        store.look()
+        index()
         backup?.start()
     }
 
@@ -224,6 +224,20 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         hear()
     }
 
+    /// Opens the index of the folder, shows the notes it knows, then looks for what changed since.
+    private func index() {
+        let store = store
+        shelf.text = { store.peek($0) }
+        shelf.onKept = { [weak self] in if let self { shelf.keep(self.store.facts()) } }
+        shelf.open(Shelf.place(store.folder), store.folder) { [weak self] facts, news in
+            guard let self, self.store === store else { return }
+            store.start(from: facts)
+            learn(news)
+            if !facts.notes.isEmpty { listed() }
+            store.look()
+        }
+    }
+
     private func hear() {
         store.onList = { [weak self] in self?.listed() }
         store.onSay = { [weak self] in self?.strip.say($0) }
@@ -286,19 +300,27 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     }
 
     /// Takes in the titles of all notes, which is what links go by.
-    func learn(_ t: [Shelf.Title]) {
-        titles = Dictionary(t.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let list = t.sorted { $0.id < $1.id }.map { "\($0.id)\t\($0.spoken ? 1 : 0)\t\($0.title)\n" }.joined()
-        if list != known { known = list; desk.know(list); if now != nil { set() }; listed() }
+    func learn(_ n: Shelf.News) {
+        for id in n.gone { titles[id] = nil }
+        for t in n.titles { titles[t.id] = t }
+        if let roll = n.roll { desk.know(roll); if now != nil { set() }; listed() }
         relate()
         if let _ = hits { find(search.stringValue) }
     }
 
     private func relate() {
-        guard let id = now else { return }
-        shelf.kin(id) { [weak self] k in
+        guard let id = now, loaded else { return }
+        var links: [Shelf.Near] = []
+        for l in facts.links where l.id != 0 && l.id != id {
+            if let i = links.firstIndex(where: { $0.id == l.id }) { if l.kind != "found" { links[i] = Shelf.Near(id: l.id, title: links[i].title, why: "written") } }
+            else if let t = titles[l.id] { links.append(Shelf.Near(id: l.id, title: t.title, why: l.kind == "found" ? "found" : "written")) }
+        }
+        shelf.kin(id, linked: links.map(\.id)) { [weak self] k in
             guard let self, now == id else { return }
-            near = k
+            // The ones last changed come first.
+            func when(_ n: Shelf.Near) -> Date { store.notes[n.id]?.changed ?? .distantPast }
+            let back = k.back.compactMap { b in self.titles[b.id].map { Shelf.Near(id: b.id, title: $0.title, why: b.why) } }.sorted { (when($0), $0.id) > (when($1), $1.id) }
+            let k = (back: back, links: links, related: k.related)
             var rows: [List.Row] = []
             if !k.back.isEmpty { rows.append(.head("linked here", k.back.count)); rows += k.back.map { .near($0, .chain, nil) } }
             if !k.links.isEmpty { rows.append(.head("leads to", k.links.count)); rows += k.links.map { .near($0, .chain, nil) } }
@@ -359,7 +381,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         // A picture that was not there may be by now.
         missing = []
         guard let id = now else { return }
-        defer { now = nil; loaded = false; dirty = false; coming = false; near = Shelf.Kin() }
+        defer { now = nil; loaded = false; dirty = false; coming = false }
         guard loaded else { return }
         let name = fileName()
         if dirty { save(name: name) } else if let name { store.rename(id, name) }
@@ -432,7 +454,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         dirty = false
         let text = editor.string
         put(id, text, seen, name)
-        shelf.change(put: [(id, store.notes[id]?.name ?? "Untitled", text)]) { [weak self] in self?.learn($0) }
+        shelf.change(put: [(id, store.notes[id]?.name ?? "Untitled", text)], scrub: hid) { [weak self] in self?.learn($0) }
+        hid = false
     }
 
     func put(_ id: UInt32, _ text: String, _ from: Data?, _ name: String?, then: (() -> Void)? = nil) {
@@ -540,7 +563,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         editor.open(text)
         editor.setSelectedRange(NSRange(location: editor.text.length, length: 0))
         window.makeFirstResponder(editor)
-        near = Shelf.Kin()
         if !text.isEmpty { dirty = true; set(); save() } else { set() }
         state = ""
         listed(); list.seeChosen(); relate()
@@ -658,16 +680,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         let from = store.folder
         do { try Place.move(from: from, to: Place.inCloud); strip.say("Your notes are in iCloud Drive now, in the folder Galley.") }
         catch { strip.say("Not all notes could move: \(error.localizedDescription). The rest are still in \(from.path).") }
-        shelf.change(put: [], drop: Array(store.notes.keys)) { _ in }
+        shelf.forget(Shelf.place(store.folder))
         store = Store(folder: Place.inCloud)
         place = .cloud
         started = false
-        titles = [:]; known = ""
+        titles = [:]
         lookAfter()
         hear()
         backup?.start()
         showPlace()
-        store.look()
+        index()
     }
 
     func applicationDidBecomeActive(_ n: Notification) { if window != nil { showPlace(); store.look(); again(); if !missing.isEmpty { missing = []; set() } } }
@@ -800,6 +822,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             return .terminateCancel
         }
         store.settle()
+        shelf.close(store.facts())
         backup?.leave()
         for (folder, c) in running { c.stop(); try? FileManager.default.removeItem(at: folder) }
         guard let id = now else { return .terminateNow }

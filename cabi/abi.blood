@@ -1,12 +1,10 @@
-/// Two handles: a desk, which sets the open note and belongs to the main thread, and a shelf, which knows all
-/// notes and belongs to a thread of its own. Longer answers are left in the handle; `*_take` copies them out.
+/// Three handles, each for one thread: a desk, which sets the open note, an index, which finds notes, and a pile,
+/// which has the texts of some notes to compare or combine them. Longer answers are left in the handle; `*_take`
+/// copies them out. `all` is the memory that holds every segment, and `table` says where each one lies in it.
 namespace galley.cabi
 
-/// What the app has of all notes, and the last answer.
-priv struct Stand { shelf: galley.Shelf, out: std.bytes.Bytes }
-
-@derive(std.Json)
-priv struct Title { id: u32, title: str, spoken: bool }
+priv struct Stand { index: galley.Index, out: std.bytes.Bytes }
+priv struct Pile { shelf: galley.Shelf, out: std.bytes.Bytes }
 
 priv fn words(t: [u8]) -> str { std.text.from_utf8_lossy(t) }
 
@@ -101,65 +99,124 @@ pub fn c_desk_take(h: u64, mut out: [u8]) -> u64 {
     }
 }
 
-@export("galley_shelf")
-pub fn c_shelf() -> u64 { std.hot.box_new(Stand { shelf: galley.Shelf.new(), out: std.bytes.Bytes.new() }) }
+@export("galley_index")
+pub fn c_index() -> u64 { std.hot.box_new(Stand { index: galley.Index.new(), out: std.bytes.Bytes.new() }) }
 
-@export("galley_shelf_put")
-pub fn c_put(h: u64, id: u32, title: [u8], source: [u8]) { std.hot.with_box_mut<Stand, ()>(h) { mut s => s.shelf.put(id, words(title), source) } }
+/// Takes a note into the segment that is being made.
+@export("galley_index_add")
+pub fn c_add(h: u64, id: u32, title: [u8], print: [u8], source: [u8]) { std.hot.with_box_mut<Stand, ()>(h) { mut s => s.index.add(id, words(title), print, source) } }
 
-@export("galley_shelf_drop")
-pub fn c_drop(h: u64, id: u32) { std.hot.with_box_mut<Stand, ()>(h) { mut s => s.shelf.drop(id) } }
+/// Finishes the segment. Answers how long it is; `galley_index_made` copies it out.
+@export("galley_index_finish")
+pub fn c_finish(h: u64) -> u64 { std.hot.with_box_mut<Stand, u64>(h) { mut s => s.index.finish() } }
 
-@export("galley_shelf_titles")
-pub fn c_titles(h: u64) -> u64 {
+/// Makes one segment of those in the table, without the notes that are out.
+@export("galley_index_join")
+pub fn c_join(h: u64, all: [u8], table: [u8]) -> u64 { std.hot.with_box_mut<Stand, u64>(h) { mut s => s.index.join(all, table) } }
+
+/// Copies the made segment out and lets go of it.
+@export("galley_index_made")
+pub fn c_made(h: u64, mut out: [u8]) -> u64 {
     std.hot.with_box_mut<Stand, u64>(h) { mut s =>
-        s.shelf.settle()
-        let list: Vec<Title> = []
-        for d in s.shelf.docs { list.push(Title { id: d.id, title: d.title.clone(), spoken: s.shelf.speaks(d.title) }) }
+        let n = std.num.min(out.len(), s.index.made.len())
+        for i in 0..n { out[i] = s.index.made.view_of()[i] }
+        s.index.made = std.bytes.Bytes.new()
+        n
+    }
+}
+
+/// How many notes a segment has, or 0xFFFFFFFF when these are not the bytes of a whole one.
+@export("galley_segment_docs")
+pub fn c_docs(t: [u8]) -> u64 { if galley.Seg.read(t) is .Some(s) { s.docs } else { 0xFFFF_FFFF } }
+
+/// The id of the note at a place in a segment.
+@export("galley_segment_id")
+pub fn c_id(t: [u8], doc: u32) -> u32 { if galley.Seg.read(t) is .Some(s) { s.id(t, doc) } else { 0 } }
+
+@export("galley_index_clear")
+pub fn c_clear(h: u64) { std.hot.with_box_mut<Stand, ()>(h) { mut s => s.index = galley.Index.new(); s.out = std.bytes.Bytes.new() } }
+
+/// Where a note is: the segment's number in the upper half and its place there in the lower, or all ones.
+@export("galley_index_where")
+pub fn c_where(all: [u8], table: [u8], id: u32) -> u64 { if galley.whereabouts(all, galley.lots_of(all, table), id) is .Some(w) { (w.0 << 32) | w.1.to_u64() } else { 0xFFFF_FFFF_FFFF_FFFF } }
+
+/// Takes in the titles of the segments from `first` on, and leaves those that are new or changed.
+@export("galley_index_learn")
+pub fn c_learn(h: u64, all: [u8], table: [u8], first: u64) -> u64 { std.hot.with_box_mut<Stand, u64>(h) { mut s => s.out.clear(); s.index.learn(all, table, first, mut s.out); s.out.len() } }
+
+@export("galley_index_forget")
+pub fn c_forget(h: u64, id: u32) { std.hot.with_box_mut<Stand, ()>(h) { mut s => s.index.forget(id) } }
+
+/// Leaves all titles as `galley_desk_know` takes them.
+@export("galley_index_roll")
+pub fn c_roll(h: u64) -> u64 { std.hot.with_box_mut<Stand, u64>(h) { mut s => s.out.clear(); s.index.roll(mut s.out); s.out.len() } }
+
+/// Leaves the id of every note and the print of its text, 20 bytes for each.
+@export("galley_index_prints")
+pub fn c_prints(h: u64, all: [u8], table: [u8]) -> u64 { std.hot.with_box_mut<Stand, u64>(h) { mut s => s.out.clear(); galley.prints_of(all, table, mut s.out); s.out.len() } }
+
+@export("galley_index_search")
+pub fn c_search(h: u64, all: [u8], table: [u8], query: [u8], most: u64, every: u64) -> u64 { std.hot.with_box_mut<Stand, u64>(h) { mut s => let t = std.json.encode(s.index.search(all, table, words(query), most, every == 1)); s.say(t) } }
+
+/// Leaves the part of a note's text that answers a question best.
+@export("galley_index_snippet")
+pub fn c_snippet(h: u64, query: [u8], source: [u8]) -> u64 { std.hot.with_box_mut<Stand, u64>(h) { mut s => let t = std.json.encode(galley.snippet_of(words(query), source)); s.say(t) } }
+
+/// Leaves the ids of notes that may lead to this one, four bytes each. `galley_index_leads` says of the text of
+/// each whether it does: 2 by a link, 1 by the title in it, 0 not at all.
+@export("galley_index_leading")
+pub fn c_leading(h: u64, all: [u8], table: [u8], id: u32, most: u64) -> u64 {
+    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
+        let ids = s.index.leading(all, table, id, most)
         s.out.clear()
-        s.out.push_str(std.json.encode(list))
+        for i in ids { s.out.push_u32_le(i) }
         s.out.len()
     }
 }
 
-@export("galley_shelf_search")
-pub fn c_search(h: u64, query: [u8], most: u64) -> u64 {
-    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
-        let hits = s.shelf.search(words(query), most)
-        s.out.clear()
-        s.out.push_str(std.json.encode(hits))
-        s.out.len()
-    }
-}
+@export("galley_index_leads")
+pub fn c_leads(h: u64, source: [u8]) -> u64 { std.hot.with_box<Stand, u64>(h) { s => s.index.leads(source) } }
 
-@export("galley_shelf_kin")
-pub fn c_kin(h: u64, id: u32) -> u64 {
-    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
-        let k = s.shelf.kin(id)
-        s.out.clear()
-        s.out.push_str(std.json.encode(k))
-        s.out.len()
-    }
-}
+@export("galley_index_related")
+pub fn c_related(h: u64, all: [u8], table: [u8], id: u32, linked: [u8]) -> u64 { std.hot.with_box_mut<Stand, u64>(h) { mut s => let t = std.json.encode(s.index.related(all, table, id, numbers(linked))); s.say(t) } }
 
 /// What a request asks for, and the notes it is about. `now` is the open note, or 0.
 @derive(std.Json)
 priv struct Asked { kind: str, about: str, notes: Vec<galley.Meant> }
 
-@export("galley_shelf_wish")
-pub fn c_wish(h: u64, ask: [u8], now: u32) -> u64 {
+@export("galley_index_wish")
+pub fn c_wish(h: u64, all: [u8], table: [u8], ask: [u8], now: u32) -> u64 {
     std.hot.with_box_mut<Stand, u64>(h) { mut s =>
         let w = galley.wish(words(ask))
-        let notes = if w.about.len() > 0 { s.shelf.meant(w.about, now) } else { [] }
-        s.out.clear()
-        s.out.push_str(std.json.encode(Asked { kind: w.kind.clone(), about: w.about.clone(), notes }))
-        s.out.len()
+        let notes = if w.about.len() > 0 { s.index.meant(all, table, w.about, now) } else { [] }
+        s.say(std.json.encode(Asked { kind: w.kind.clone(), about: w.about.clone(), notes }))
     }
 }
 
-@export("galley_shelf_twins")
+@export("galley_index_take")
+pub fn c_index_take(h: u64, mut out: [u8]) -> u64 {
+    std.hot.with_box<Stand, u64>(h) { s =>
+        let n = std.num.min(out.len(), s.out.len())
+        for i in 0..n { out[i] = s.out.view_of()[i] }
+        n
+    }
+}
+
+priv fn Stand.say(mut s: Stand, t: str) -> u64 { s.out.clear(); s.out.push_str(t); s.out.len() }
+priv fn numbers(t: [u8]) -> Vec<u32> { [std.bytes.load_u32_le(t, 4 * i) for i in 0..t.len() / 4] }
+
+@export("galley_pile")
+pub fn c_pile() -> u64 { std.hot.box_new(Pile { shelf: galley.Shelf.new(), out: std.bytes.Bytes.new() }) }
+
+@export("galley_pile_clear")
+pub fn c_pile_clear(h: u64) { std.hot.with_box_mut<Pile, ()>(h) { mut s => s.shelf = galley.Shelf.new(); s.out = std.bytes.Bytes.new() } }
+
+@export("galley_pile_put")
+pub fn c_put(h: u64, id: u32, title: [u8], source: [u8]) { std.hot.with_box_mut<Pile, ()>(h) { mut s => s.shelf.put(id, words(title), source) } }
+
+@export("galley_pile_twins")
 pub fn c_twins(h: u64) -> u64 {
-    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
+    std.hot.with_box_mut<Pile, u64>(h) { mut s =>
         let list = s.shelf.twins()
         s.out.clear()
         s.out.push_str(std.json.encode(list))
@@ -168,20 +225,19 @@ pub fn c_twins(h: u64) -> u64 {
 }
 
 /// Makes one text of the notes with these ids, each four bytes, under a title or none.
-@export("galley_shelf_merge")
+@export("galley_pile_merge")
 pub fn c_merge(h: u64, title: [u8], ids: [u8]) -> u64 {
-    std.hot.with_box_mut<Stand, u64>(h) { mut s =>
-        let list = [ids[i * 4].to_u32() | (ids[i * 4 + 1].to_u32() << 8) | (ids[i * 4 + 2].to_u32() << 16) | (ids[i * 4 + 3].to_u32() << 24) for i in 0..ids.len() / 4]
-        let w = s.shelf.merge(words(title), list)
+    std.hot.with_box_mut<Pile, u64>(h) { mut s =>
+        let w = s.shelf.merge(words(title), numbers(ids))
         s.out.clear()
         s.out.push_str(std.json.encode(w))
         s.out.len()
     }
 }
 
-@export("galley_shelf_take")
-pub fn c_shelf_take(h: u64, mut out: [u8]) -> u64 {
-    std.hot.with_box<Stand, u64>(h) { s =>
+@export("galley_pile_take")
+pub fn c_pile_take(h: u64, mut out: [u8]) -> u64 {
+    std.hot.with_box<Pile, u64>(h) { s =>
         let n = std.num.min(out.len(), s.out.len())
         for i in 0..n { out[i] = s.out.view_of()[i] }
         n

@@ -27,15 +27,43 @@ final class Store {
     private var soon: DispatchWorkItem?
 
     // Only touched on the queue.
-    private struct File { var url: URL?, size = -1, changed = Date.distantPast, inode: UInt64 = 0, print: Data?, wrote: Data?, pending = false }
-    private var files: [UInt32: File] = [:]
+    private struct File { var url: URL?, size = -1, changed = Date.distantPast, inode: UInt64 = 0, print: Data?, wrote: Data?, pending = false; var shown: Note? }
+    /// The files by note and by name.
+    private final class Files {
+        private(set) var all: [UInt32: File] = [:], named: [String: UInt32] = [:]
+        private let lock = NSLock()
+        subscript(id: UInt32) -> File? {
+            get { all[id] }
+            set {
+                lock.lock(); defer { lock.unlock() }
+                if let was = all[id]?.url?.lastPathComponent, was != newValue?.url?.lastPathComponent, named[was] == id { named[was] = nil }
+                if let name = newValue?.url?.lastPathComponent { named[name] = id }
+                all[id] = newValue
+            }
+        }
+        /// For other threads than the queue's.
+        func url(_ id: UInt32) -> URL? { lock.lock(); defer { lock.unlock() }; return all[id]?.url }
+    }
+    private let files = Files()
     private var last: UInt32 = 0
+    /// Names in the folder that something happened to, and whether all of it has to be looked at.
+    private var stirred: Set<String> = [], whole = false
+
+    /// The folder as the system names it when it tells of changes.
+    private let real: String
 
     init(folder: URL) {
         self.folder = folder
+        real = realpath(folder.path, nil).map { p in defer { Darwin.free(p) }; return String(cString: p) } ?? folder.path
         var me = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(), retain: nil, release: nil, copyDescription: nil)
-        let told: FSEventStreamCallback = { _, info, _, _, _, _ in if let info { Unmanaged<Store>.fromOpaque(info).takeUnretainedValue().stir() } }
-        watch = FSEventStreamCreate(nil, told, &me, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2, FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents))
+        let told: FSEventStreamCallback = { _, info, n, paths, flags, _ in
+            guard let info else { return }
+            let names = unsafeBitCast(paths, to: NSArray.self) as? [String] ?? []
+            // When too much happened at once, or to the folder itself, what is told is not all of it.
+            let lost = names.count != n || (0..<n).contains { flags[$0] & UInt32(kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagRootChanged | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped) != 0 }
+            Unmanaged<Store>.fromOpaque(info).takeUnretainedValue().stir(names, lost)
+        }
+        watch = FSEventStreamCreate(nil, told, &me, [folder.path] as CFArray, FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 0.2, FSEventStreamCreateFlags(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagWatchRoot))
         if let watch { FSEventStreamSetDispatchQueue(watch, work); FSEventStreamStart(watch) }
     }
 
@@ -46,6 +74,27 @@ final class Store {
     }
 
     // MARK: Asked from the main thread
+
+    /// Starts from what was known of the files the last time, so that only those that changed are read.
+    func start(from f: Facts) {
+        for (id, n) in f.notes { notes[id] = Note(id: id, name: Store.stem(URL(fileURLWithPath: n.name)), changed: n.changed, pending: false) }
+        work.async {
+            self.last = max(self.last, f.last)
+            for (id, n) in f.notes { self.files[id] = File(url: self.folder.appendingPathComponent(n.name), size: n.size, changed: n.changed, inode: n.inode, print: n.print) }
+        }
+    }
+
+    /// What is known of the files now.
+    func facts() -> Facts {
+        work.sync {
+            var f = Facts(folder: folder.path, last: last)
+            for (id, n) in files.all { if let u = n.url, let p = n.print, !n.pending { f.notes[id] = Facts.Note(name: u.lastPathComponent, size: n.size, changed: n.changed, inode: n.inode, print: p) } }
+            return f
+        }
+    }
+
+    /// The text of a note as it is on disk, for any thread. It does not wait for what is being written.
+    func peek(_ id: UInt32) -> String? { files.url(id).flatMap { u in (try? Data(contentsOf: u)).map { String(decoding: $0, as: UTF8.self) } } }
 
     /// Looks at the folder now.
     func look(then: (() -> Void)? = nil) { work.async { self.scan(); if let then { DispatchQueue.main.async(execute: then) } } }
@@ -72,7 +121,7 @@ final class Store {
     /// Notes that `keeps` says yes to stay out of it.
     func copies(to dir: URL, keeps: @escaping (_ name: String, _ text: String) -> Bool = { _, _ in false }, then: @escaping ([UInt32: Copy]?) -> Void) {
         work.async {
-            let all = self.files.compactMap { id, f in f.pending ? nil : f.url.flatMap { u in self.load(u).map { (id, Store.stem(u), $0.text) } } }
+            let all = self.files.all.compactMap { id, f in f.pending ? nil : f.url.flatMap { u in self.load(u).map { (id, Store.stem(u), $0.text) } } }
             // Looking through the texts holds up no save.
             DispatchQueue.global(qos: .userInitiated).async {
             var out: [UInt32: Copy] = [:], taken: Set<String> = []
@@ -221,58 +270,113 @@ final class Store {
     // MARK: On the queue
 
     /// Something in the folder changed: look once things are quiet.
-    private func stir() {
+    private func stir(_ paths: [String], _ lost: Bool) {
+        if lost { whole = true }
+        for p in paths {
+            guard p.hasPrefix(real) else { whole = true; continue }
+            let name = p.dropFirst(real.count + 1)
+            // Pictures and the like are no notes.
+            if !name.contains("/"), Store.isNote(name) { stirred.insert(String(name)) }
+        }
+        guard whole || !stirred.isEmpty else { return }
         soon?.cancel()
-        let w = DispatchWorkItem { [weak self] in self?.scan() }
+        let w = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            scan(whole ? nil : stirred)
+        }
         soon = w
         work.asyncAfter(deadline: .now() + 0.25, execute: w)
     }
 
-    private func scan() {
-        let keys: Set<URLResourceKey> = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey, .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemHasUnresolvedConflictsKey]
-        // A folder that cannot be read says nothing about its notes, so none are dropped.
-        guard let all = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsHiddenFiles]) else { say("The folder of notes cannot be read: \(folder.path)"); return }
-        var ids: [String: UInt32] = [:]
-        for (id, f) in files { if let u = f.url { ids[u.lastPathComponent] = id } }
-        var gone = Set(ids.values)
-        var found: [(URL, URLResourceValues, UInt64)] = []
-        for var u in all where Store.kinds.contains(u.pathExtension.lowercased()) {
-            u.removeAllCachedResourceValues()
-            guard let v = try? u.resourceValues(forKeys: keys), v.isRegularFile == true else { continue }
-            var s = stat()
-            found.append((u, v, lstat(u.path, &s) == 0 ? UInt64(s.st_ino) : 0))
-            if let id = ids[u.lastPathComponent] { gone.remove(id) }
+    /// Looks at the whole folder, or at some names in it.
+    private func scan(_ only: Set<String>? = nil) {
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemHasUnresolvedConflictsKey]
+        // Asking iCloud about a file takes far longer than looking at it, so it is asked only in its own folder.
+        let cloud = (try? folder.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true || folder == Place.inCloud
+        var all: [String]
+        if let only {
+            // A name whose case has changed still finds the file, which goes by the name it has now.
+            all = only.map { n in var u = folder.appendingPathComponent(n); u.removeAllCachedResourceValues(); return (try? u.resourceValues(forKeys: [.nameKey]))?.name ?? n }
+        } else {
+            // A folder that cannot be read says nothing about its notes, so none are dropped.
+            guard let l = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { say("The folder of notes cannot be read: \(folder.path)"); return }
+            all = l
+            whole = false
         }
-        var told: [(id: UInt32, file: String, text: Text)] = []
-        for (u, v, inode) in found {
-            var id = ids[u.lastPathComponent] ?? 0
+        stirred = []
+        var gone = Set(only.map { ($0.union(all)).compactMap { files.named[$0] } } ?? Array(files.named.values))
+        if only != nil { all = Array(Set(all)) }
+        all = all.filter { Store.isNote($0) }
+        var looks = [Look?](repeating: nil, count: all.count)
+        looks.withUnsafeMutableBufferPointer { l in
+            nonisolated(unsafe) let l = l
+            let part = 512
+            DispatchQueue.concurrentPerform(iterations: (all.count + part - 1) / part) { k in for i in k * part..<min(all.count, (k + 1) * part) { l[i] = Look(folder.path + "/" + all[i]) } }
+        }
+        var found: [(name: String, look: Look)] = []
+        for (n, l) in zip(all, looks) { if let l { found.append((n, l)); if let id = files.named[n] { gone.remove(id) } } }
+        var moved: [UInt64: UInt32] = [:]
+        for id in gone { if let i = files[id]?.inode, i != 0 { moved[i] = id } }
+        var read: [(id: UInt32, url: URL, size: Int, changed: Date, inode: UInt64, named: Bool, plain: Bool)] = [], looked: [UInt32] = []
+        for (name, look) in found {
+            var id = files.named[name] ?? 0
+            let inode = look.inode
             // The same file under another name is the same note.
-            if id == 0, inode != 0, let was = gone.first(where: { files[$0]?.inode == inode }) { id = was; gone.remove(was) }
+            if id == 0, let was = moved.removeValue(forKey: inode) { id = was; gone.remove(was) }
             if id == 0 { last += 1; id = last }
+            looked.append(id)
             var f = files[id] ?? File()
-            let named = f.url?.lastPathComponent == u.lastPathComponent
-            f.url = folder.appendingPathComponent(u.lastPathComponent)
+            let named = f.url?.lastPathComponent == name
+            let same = f.size == look.size && f.changed == look.changed && f.inode == inode && f.print != nil && named
+            // Nothing happened to nearly all of them.
+            if same, !cloud, !f.pending, f.shown != nil { continue }
+            var u = folder.appendingPathComponent(name)
+            u.removeAllCachedResourceValues()
+            f.url = u
+            let v = cloud ? (try? u.resourceValues(forKeys: keys)) ?? URLResourceValues() : URLResourceValues()
             f.pending = v.isUbiquitousItem == true && v.ubiquitousItemDownloadingStatus == .notDownloaded
             if f.pending { try? FileManager.default.startDownloadingUbiquitousItem(at: u) }
             else {
                 if v.ubiquitousItemHasUnresolvedConflicts == true { part(u) }
-                let size = v.fileSize ?? 0, changed = v.contentModificationDate ?? .distantPast
-                if f.size != size || f.changed != changed || f.inode != inode || f.print == nil || !named {
-                    if let t = load(u) {
-                        if t.print != f.print || !named { if t.print != f.print { f.wrote = nil }; told.append((id, Store.stem(u), t)) }
-                        (f.size, f.changed, f.inode, f.print) = (size, changed, inode, t.print)
-                    }
-                }
+                if !same { read.append((id, u, look.size, look.changed, inode, named, v.isUbiquitousItem != true)) }
             }
             files[id] = f
         }
         for id in gone { files[id] = nil }
-        let list = files.compactMap { id, f in f.url.map { Note(id: id, name: Store.stem($0), changed: f.changed, pending: f.pending) } }
+        // Many at once, and told in parts: a big folder is not held in memory as a whole.
+        while !read.isEmpty {
+            let now = Array(read.prefix(1024))
+            read.removeFirst(now.count)
+            var texts = [Text?](repeating: nil, count: now.count)
+            texts.withUnsafeMutableBufferPointer { t in
+                nonisolated(unsafe) let t = t
+                DispatchQueue.concurrentPerform(iterations: now.count) { i in t[i] = now[i].plain ? (try? Data(contentsOf: now[i].url)).flatMap(Store.text) : self.load(now[i].url) }
+            }
+            var told: [(id: UInt32, file: String, text: Text)] = []
+            for (r, t) in zip(now, texts) {
+                guard let t, var f = files[r.id] else { continue }
+                if t.print != f.print { f.wrote = nil }
+                if t.print != f.print || !r.named { told.append((r.id, Store.stem(r.url), t)) }
+                (f.size, f.changed, f.inode, f.print) = (r.size, r.changed, r.inode, t.print)
+                files[r.id] = f
+            }
+            if !told.isEmpty { let told = told; DispatchQueue.main.async { self.onTexts?(told, []) } }
+        }
+        var list: [Note] = []
+        for id in looked {
+            guard var f = files[id], let u = f.url else { continue }
+            let n = Note(id: id, name: Store.stem(u), changed: f.changed, pending: f.pending)
+            if let w = f.shown, w.name == n.name, w.changed == n.changed, w.pending == n.pending { continue }
+            f.shown = n
+            files[id] = f
+            list.append(n)
+        }
+        let away = Array(gone), new = list
         DispatchQueue.main.async { [self] in
-            for id in gone { notes[id] = nil }
-            for n in list { notes[n.id] = n }
-            if !told.isEmpty || !gone.isEmpty { onTexts?(told, Array(gone)) }
-            onList?()
+            for id in away { notes[id] = nil }
+            for n in new { notes[n.id] = n }
+            if !away.isEmpty { onTexts?([], away) }
+            if only == nil || !away.isEmpty || !new.isEmpty { onList?() }
         }
     }
 
@@ -280,11 +384,16 @@ final class Store {
         var out: Text?
         coordinate(reading: u) { u in
             guard let d = try? Data(contentsOf: u) else { return }
-            if let s = String(data: d, encoding: .utf8) { out = Text(text: s, print: Store.print(d)); return }
-            var s: NSString?
-            if NSString.stringEncoding(for: d, encodingOptions: nil, convertedString: &s, usedLossyConversion: nil) != 0, let s { out = Text(text: s as String, print: Store.print(d), exact: false) }
+            out = Store.text(d)
         }
         return out
+    }
+
+    private static func text(_ d: Data) -> Text? {
+        if let s = String(data: d, encoding: .utf8) { return Text(text: s, print: print(d)) }
+        var s: NSString?
+        guard NSString.stringEncoding(for: d, encodingOptions: nil, convertedString: &s, usedLossyConversion: nil) != 0, let s else { return nil }
+        return Text(text: s as String, print: print(d), exact: false)
     }
 
     private func write(_ id: UInt32, _ text: String, _ seen: Data?, _ name: String?) -> Saved {
@@ -325,12 +434,21 @@ final class Store {
 
     /// Notes how the file looks now, so that a scan does not take our own writing for news.
     private func mark(_ f: inout File) {
-        guard var u = f.url else { return }
-        u.removeAllCachedResourceValues()
-        guard let v = try? u.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]) else { return }
-        var s = stat()
-        (f.size, f.changed, f.inode) = (v.fileSize ?? 0, v.contentModificationDate ?? .distantPast, lstat(u.path, &s) == 0 ? UInt64(s.st_ino) : 0)
+        guard let u = f.url, let l = Look(u.path) else { return }
+        (f.size, f.changed, f.inode) = (l.size, l.changed, l.inode)
     }
+
+    /// How a file looks from outside. Nil when there is none, or when it is a folder or the like.
+    private struct Look {
+        let size: Int, changed: Date, inode: UInt64
+        init?(_ path: String) {
+            var s = stat()
+            guard lstat(path, &s) == 0, s.st_mode & S_IFMT == S_IFREG else { return nil }
+            (size, inode) = (Int(s.st_size), UInt64(s.st_ino))
+            changed = Date(timeIntervalSince1970: Double(s.st_mtimespec.tv_sec) + Double(s.st_mtimespec.tv_nsec) / 1e9)
+        }
+    }
+    private static func isNote(_ name: some StringProtocol) -> Bool { !name.hasPrefix(".") && name.lastIndex(of: ".").map { kinds.contains(name[$0...].dropFirst().lowercased()) } ?? false }
 
     private func move(_ id: UInt32, _ name: String) {
         guard var f = files[id], let from = f.url else { return }
@@ -348,6 +466,7 @@ final class Store {
 
     private func tell(_ id: UInt32) {
         guard let f = files[id], let u = f.url else { return }
+        files[id]?.shown = nil
         DispatchQueue.main.async { self.notes[id] = Note(id: id, name: Store.stem(u), changed: f.changed, pending: false); self.onList?() }
     }
 
@@ -415,6 +534,12 @@ final class Store {
             n += 1
         }
     }
+}
+
+/// What was known of the files when their texts were taken in.
+struct Facts {
+    struct Note { var name: String, size: Int, changed: Date, inode: UInt64, print: Data }
+    var folder = "", last: UInt32 = 0, notes: [UInt32: Note] = [:]
 }
 
 /// Where notes live: in iCloud Drive when this Mac has it, or in the home folder until it does.

@@ -202,7 +202,7 @@ extension App {
     private func thin(_ t: Talk) {
         guard let id = now else { finish(t, "No note is open."); return }
         let was = editor.string
-        shelf.merge("", [id]) { [weak self] w in
+        shelf.merge("", [(id, name(id), was)]) { [weak self] w in
             guard let self else { return }
             guard w.left > 0 else { finish(t, "No paragraph stands twice in this note."); return }
             write([.init(id: id, was: was, to: w.text)], "Remove Repeats") { [weak self] done, left in
@@ -216,7 +216,7 @@ extension App {
     private func twins(_ t: Talk) {
         t.step = "comparing every note with every other"
         chat.show(t)
-        texts(Array(store.notes.keys)) { [weak self] texts in self?.shelf.twins { [weak self] all in self?.twins(all, texts, t) } }
+        texts(Array(store.notes.keys)) { [weak self] texts in self?.shelf.twins(texts.map { ($0.key, self?.store.notes[$0.key]?.name ?? "Untitled", $0.value) }) { [weak self] all in self?.twins(all, texts, t) } }
     }
 
     private func twins(_ all: [Shelf.Twin], _ texts: [UInt32: String], _ t: Talk) {
@@ -258,7 +258,7 @@ extension App {
         let title = about == "all" ? "All Notes" : named ? ids.count > 3 ? "\(name(ids[0])) and \(ids.count - 1) more" : ids.map(name).joined(separator: " and ") : "Notes about \(words)"
         t.step = "putting \(count(ids.count)) together"
         chat.show(t)
-        texts(ids) { [weak self] texts in self?.shelf.merge(title, ids) { [weak self] w in
+        texts(ids) { [weak self] texts in self?.shelf.merge(title, ids.compactMap { id in texts[id].map { (id, self?.store.notes[id]?.name ?? "Untitled", $0) } }) { [weak self] w in
             guard let self else { return }
             guard !w.text.isEmpty else { finish(t, "These notes could not be combined."); return }
             create(w.text, title) { [weak self] new in
@@ -281,7 +281,6 @@ extension App {
 
     /// The texts of notes as they are now.
     private func texts(_ ids: [UInt32], then: @escaping ([UInt32: String]) -> Void) {
-        // The shelf compares what was saved last, so that has to be what is on the page.
         save()
         var rest = ids[...], out: [UInt32: String] = [:]
         func next() {

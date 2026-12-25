@@ -493,7 +493,7 @@ until { !app.running.isEmpty }
 let copies = app.running.keys.first
 app.mayClaude = false
 type("The end")
-check(app.applicationShouldTerminate(NSApp) == .terminateNow && copies.map { !disk.fileExists(atPath: $0.path) } ?? false, "quitting takes the copies for Claude away")
+let bye = app.applicationShouldTerminate(NSApp); check(bye == .terminateNow && copies.map { !disk.fileExists(atPath: $0.path) } ?? false, "quitting takes the copies for Claude away", (bye.rawValue, copies as Any, app.chat.talks.last!.stage, app.chat.talks.last!.answer))
 check(files().contains { file($0)?.contains("The end") ?? false }, "and leaves what was typed last in its file")
 
 print("\(good) fine, \(bad) not")

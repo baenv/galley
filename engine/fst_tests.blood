@@ -1,0 +1,48 @@
+namespace galley
+
+test "numbers come back from their bits" {
+    for bits in 0..33 {
+        let v: Vec<u32> = []
+        let x: u64 = 12345
+        for _ in 0..128 { x = (x * 1103515245 + 12345) % 4294967296; v.push((x >> (32 - bits)).to_u32()) }
+        let out = std.bytes.Bytes.new()
+        out.push_byte(7)
+        pack(mut out, v, bits)
+        for _ in 0..8 { out.push_byte(255) }
+        let back: Vec<u32> = []
+        unpack(out.view_of(), 1, 128, bits, mut back)
+        assert back == v
+        assert bits_for(v) <= bits
+    }
+}
+
+test "a dictionary finds words, ranges and the word of a number" {
+    let words: Vec<str> = ["a", "ab", "abc", "bake", "baker", "bakes", "make", "maker", "makes", "đọc", "đọc sách"]
+    for i in 0..3000 { words.push("w${i * 7919 % 100003}x${i % 13}") }
+    words.sort()
+    let f = Fst.new()
+    for w in words { f.add(std.bytes.of_str(w)) }
+    let root = f.finish()
+    let t = f.out.view_of()
+    let back = std.bytes.Bytes.new()
+    for i in 0..words.len() {
+        assert fst_find(t, root, std.bytes.of_str(words[i])) == .Some(i.to_u32())
+        fst_word(t, root, i.to_u32(), mut back)
+        assert (back.to_str() ?? "") == words[i]
+    }
+    assert fst_find(t, root, b"bak") == .None && fst_find(t, root, b"zebra") == .None && fst_find(t, root, b"") == .None
+    for p in ["", "a", "ba", "bake", "w1", "w99", "đ", "q"] {
+        let (from, to) = fst_range(t, root, std.bytes.of_str(p))
+        let n: u32 = 0
+        for w in words { if w.starts_with(p) { n += 1 } }
+        assert to - from == n
+        if n > 0 { assert words[from.to_u64()].starts_with(p) }
+    }
+}
+
+test "words that end alike share their ends" {
+    let f = Fst.new()
+    for a in ["b", "c", "l", "m", "t"] { for e in ["ake", "aker", "aking"] { f.add(std.bytes.of_str("$a$e")) } }
+    let _ = f.finish()
+    assert f.out.len() < 60
+}

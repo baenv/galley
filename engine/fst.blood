@@ -1,0 +1,182 @@
+/// Numbers packed tight, and the dictionary of an index: every word as a path through one automaton, in which
+/// words share their beginnings and their ends. A word's number is its place in the alphabet, summed up on the way.
+namespace galley
+
+pub fn put_var(mut out: std.bytes.Bytes, x: u64) {
+    let v = x
+    while v >= 0x80 { out.push_byte(((v & 0x7F) | 0x80).to_u8()); v = v >> 7 }
+    out.push_byte(v.to_u8())
+}
+
+@inline
+pub fn var_at(t: [u8], mut at: u64) -> u64 {
+    let b = t[at].to_u64()
+    at += 1
+    if b < 0x80 { return b }
+    let v = b & 0x7F
+    let shift: u64 = 7
+    loop {
+        b = t[at].to_u64()
+        at += 1
+        v |= (b & 0x7F) << shift
+        if b < 0x80 { break }
+        shift += 7
+    }
+    v
+}
+
+/// How many bits the largest of some numbers takes.
+pub fn bits_for(v: [u32]) -> u64 {
+    let all: u32 = 0
+    for x in v { all |= x }
+    32 - all.leading_zeros().to_u64()
+}
+
+/// Writes numbers of `bits` bits one after the other.
+pub fn pack(mut out: std.bytes.Bytes, v: [u32], bits: u64) {
+    let (acc, have): (u64, u64) = (0, 0)
+    for x in v {
+        acc |= x.to_u64() << have
+        have += bits
+        while have >= 8 { out.push_byte((acc & 255).to_u8()); acc = acc >> 8; have -= 8 }
+    }
+    if have > 0 { out.push_byte((acc & 255).to_u8()) }
+}
+
+/// Reads them back into `out`. Eight bytes past the last one have to be there.
+pub fn unpack(t: [u8], at: u64, n: u64, bits: u64, mut out: Vec<u32>) {
+    out.clear()
+    let mask = (1u64 << bits) - 1
+    let bit: u64 = 0
+    for _ in 0..n {
+        out.push(((std.bytes.load_u64_le(t, at + (bit >> 3)) >> (bit & 7)) & mask).to_u32())
+        bit += bits
+    }
+}
+
+@derive(Copy)
+priv struct Arc { label: u8, to: u64, words: u32 }
+priv struct Knot { arcs: Vec<Arc>, last: bool }
+
+/// Makes the automaton from words that come in order. A part of it that no later word can change is written at
+/// once, and written once only: the same end of two words is the same place.
+pub struct Fst {
+    out: std.bytes.Bytes
+    priv open: Vec<Knot>, priv before: std.bytes.Bytes, priv known: Map<Vec<u8>, (u64, u32)>
+}
+
+/// Ends past this many are no longer looked for: the result is larger and just as right.
+const MOST_ENDS: u64 = 400_000
+
+pub fn Fst.new() -> Fst { Fst { out: std.bytes.Bytes.new(), open: [Knot { arcs: [], last: false }], before: std.bytes.Bytes.new(), known: Map.new() } }
+
+priv fn Fst.close(mut f: Fst) {
+    let k = f.open.pop() ?? Knot { arcs: [], last: false }
+    let key: Vec<u8> = []
+    key.push(if k.last { 1 } else { 0 })
+    for a in k.arcs { key.push(a.label); for i in 0..5 { key.push(((a.to >> (8 * i)) & 255).to_u8()) } }
+    let there = f.known.get_cloned(key)
+    let (at, words) = if there is .Some(w) { w } else {
+        let at = f.out.len()
+        let sum: u32 = if k.last { 1 } else { 0 }
+        put_var(mut f.out, k.arcs.len() * 2 + sum.to_u64())
+        for a in k.arcs {
+            f.out.push_byte(a.label)
+            put_var(mut f.out, sum.to_u64())
+            put_var(mut f.out, at - a.to)
+            sum += a.words
+        }
+        if f.known.len() < MOST_ENDS { f.known.insert(key, (at, sum)) }
+        (at, sum)
+    }
+    let up = f.open.len()
+    if up > 0 { let a = f.open[up - 1].arcs.len() - 1; f.open[up - 1].arcs[a].to = at; f.open[up - 1].arcs[a].words = words }
+    else { f.open.push(Knot { arcs: [Arc { label: 0, to: at, words }], last: false }) }
+}
+
+/// Adds a word that comes after all before it.
+pub fn Fst.add(mut f: Fst, word: [u8]) {
+    let same = std.bytes.common_prefix_len(f.before.view_of(), word)
+    while f.open.len() > same + 1 { f.close() }
+    for c in word[same..word.len()] {
+        let top = f.open.len() - 1
+        f.open[top].arcs.push(Arc { label: c, to: 0, words: 0 })
+        f.open.push(Knot { arcs: [], last: false })
+    }
+    let top = f.open.len() - 1
+    f.open[top].last = true
+    f.before.clear()
+    f.before.push_bytes(word)
+}
+
+/// Ends it and answers where to start reading.
+pub fn Fst.finish(mut f: Fst) -> u64 {
+    while f.open.len() > 1 { f.close() }
+    f.close()
+    f.open[0].arcs[0].to
+}
+
+/// Follows some letters from the start: the place they lead to, and the words before it.
+priv fn walk(t: [u8], root: u64, key: [u8]) -> Option<(u64, u32)> {
+    let (node, sum) = (root, 0u64)
+    for c in key {
+        let at = node
+        let n = var_at(t, mut at) >> 1
+        let next: Option<u64> = .None
+        for _ in 0..n {
+            let label = t[at]
+            at += 1
+            let words = var_at(t, mut at)
+            let back = var_at(t, mut at)
+            if label < c { continue }
+            if label == c { next = .Some(node - back); sum += words }
+            break
+        }
+        if next is .Some(to) { node = to } else { return .None }
+    }
+    .Some((node, sum.to_u32()))
+}
+
+/// The number of a word.
+pub fn fst_find(t: [u8], root: u64, key: [u8]) -> Option<u32> {
+    let (node, sum) = walk(t, root, key)?
+    if t[node] & 1 == 1 { .Some(sum) } else { .None }
+}
+
+/// The numbers of all words that start with some letters, as from and to.
+pub fn fst_range(t: [u8], root: u64, key: [u8]) -> (u32, u32) {
+    let .Some(start) = walk(t, root, key) else { return (0, 0) }
+    let (node, all) = (start.0, start.1.to_u64())
+    loop {
+        let at = node
+        let head = var_at(t, mut at)
+        if head >> 1 == 0 { return (start.1, (all + (head & 1)).to_u32()) }
+        let (words, back): (u64, u64) = (0, 0)
+        for _ in 0..head >> 1 { at += 1; words = var_at(t, mut at); back = var_at(t, mut at) }
+        all += words
+        node -= back
+    }
+}
+
+/// The word with a number.
+pub fn fst_word(t: [u8], root: u64, number: u32, mut out: std.bytes.Bytes) {
+    out.clear()
+    let (node, left) = (root, number.to_u64())
+    loop {
+        let at = node
+        let head = var_at(t, mut at)
+        if head & 1 == 1 && left == 0 { return }
+        let (label, words, back): (u8, u64, u64) = (0, 0, 0)
+        for _ in 0..head >> 1 {
+            let l = t[at]
+            at += 1
+            let w = var_at(t, mut at)
+            let b = var_at(t, mut at)
+            if w > left { break }
+            label = l; words = w; back = b
+        }
+        out.push_byte(label)
+        left -= words
+        node -= back
+    }
+}
