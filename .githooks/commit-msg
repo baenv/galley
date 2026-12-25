@@ -1,0 +1,3 @@
+#!/bin/sh
+# The message is one line.
+[ "$(git stripspace --strip-comments < "$1" | wc -l)" -eq 1 ] || { echo "commit-msg: write one line" >&2; exit 1; }

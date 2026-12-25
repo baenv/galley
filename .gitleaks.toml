@@ -1,0 +1,13 @@
+# The rules of gitleaks as they come. The one exception: made-up secrets that the test of the secret finder looks for.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "made-up secrets in tools/backuptest"
+condition = "AND"
+paths = ['''^tools/backuptest/main\.swift$''']
+regexTarget = "match"
+regexes = [
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiIxMjM0In0\.abc_DEF-123''',
+  '''abc123def456''',
+]

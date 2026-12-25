@@ -80,6 +80,14 @@ sh page/build.sh      # the web page, one file in out/site
 
 the page runs the same engine, as wasm. it also needs node, rustc, and python3 with fontTools. it isn't online yet.
 
+to commit here, install gitleaks and switch the hooks on once:
+
+```sh
+brew install gitleaks && git config core.hooksPath .githooks
+```
+
+a commit is refused if it holds a secret, a home folder path, your email, a task file or a file over 5 MB. main goes out only when every test has passed on that code. GitHub looks for secrets again.
+
 ## fonts
 
 Latin Modern (GUST Font License), OpenMono (OFL), and Marrow Torn and Marrow Wordmark, both drawn from Anton (OFL). hyphenation patterns from hyph-utf8. the licences are in `fonts/`.

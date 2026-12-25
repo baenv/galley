@@ -1,0 +1,19 @@
+#!/bin/sh
+# Before main goes out: nothing on GitHub is lost, no secret is in the new commits, and every test has passed on this very code.
+set -eu
+none=$(git hash-object --stdin </dev/null | tr '0-9a-f' '0')
+while read -r _ new to old; do
+  if [ "$new" = "$none" ]; then
+    [ "$to" != refs/heads/main ] || { echo "pre-push: this deletes main" >&2; exit 1; }
+    continue
+  fi
+  if [ "$old" = "$none" ]; then sh tools/guard.sh history "$new"; else sh tools/guard.sh history "$old..$new"; fi
+  [ "$to" = refs/heads/main ] || continue
+  [ "$old" = "$none" ] || git merge-base --is-ancestor "$old" "$new" || { echo "pre-push: this drops commits that are on GitHub" >&2; exit 1; }
+  code=$(sh tools/stamp.sh "$new")
+  [ "$(cat .build/verified 2>/dev/null)" != "$code" ] || continue
+  [ "$(sh tools/stamp.sh)" = "$code" ] || { echo "pre-push: the code in the folder is not the code you push. commit or stash it, so it can be tested" >&2; exit 1; }
+  echo "pre-push: testing, about a minute" >&2
+  # git tells a hook which repository it is in. The tests make their own, and must not be told.
+  (unset $(git rev-parse --local-env-vars); zsh tools/verify.sh </dev/null >&2)
+done
