@@ -145,7 +145,7 @@ func find(_ q: String, every: Bool = false) -> [Shelf.Hit] { var h: [Shelf.Hit]?
 
 if mode == "stop" { Shelf.light = 200 << 10; Shelf.trial = 0.2 }
 func all() -> [String: String] { Dictionary(uniqueKeysWithValues: ((try? disk.contentsOfDirectory(atPath: notes.path)) ?? []).filter { $0.hasSuffix(".md") }.map { ($0, (try? String(contentsOf: notes.appendingPathComponent($0), encoding: .utf8)) ?? "") }) }
-let before = all()
+let before = mode == "early" ? all() : [:]
 app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
 
 if mode == "early" {

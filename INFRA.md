@@ -21,7 +21,7 @@
 
 - It has the words, titles and places of all notes, so it says as much as the notes do. It can be deleted at any time: Galley makes it again from the files.
 - `list` names the segments that count, with their SHA-256; `facts` has name, size, date and print of each file. Both are replaced in one step. When anything does not fit, all of it is made again.
-- A word put in the Keychain leaves the index files at once, not at the next merge.
+- A word put in the Keychain leaves the index files at once, not at the next merge: when a note that names a secret is taken in, every segment that still holds an old version of it is written again. That goes for secrets put away on another Mac too.
 - A second Galley on the same folder does without the files. A start that brings the app down throws them away.
 
 ## Backup
