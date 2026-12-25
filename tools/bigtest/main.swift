@@ -1,8 +1,10 @@
 // The app on a big folder of made-up notes, never shown. Run it with tools/bigtest.sh.
 //   make N DIR       writes the notes
 //   first|again DIR  opens the app on them, checks and measures
+//   harm DIR         what must leave the disk leaves it, and an index that was damaged is made anew
 //   stop DIR SECS    opens it, changes notes, and stops dead after so many seconds
 import AppKit
+import CryptoKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
 let args = CommandLine.arguments, mode = args[1], root = URL(fileURLWithPath: args[2], isDirectory: true).resolvingSymlinksInPath()
@@ -39,6 +41,49 @@ if mode == "make" {
     exit(0)
 }
 
+if mode == "harm" {
+    let place = root.appendingPathComponent("harmed", isDirectory: true), shelf = Shelf()
+    var texts: [UInt32: String] = [:]
+    shelf.text = { texts[$0] }
+    func facts() -> Facts { var f = Facts(folder: notes.path, last: 9); for (id, t) in texts { f.notes[id] = Facts.Note(name: "Note \(id).md", size: t.utf8.count, changed: Date(timeIntervalSinceReferenceDate: 7), inode: UInt64(id), print: Data(SHA256.hash(data: Data(t.utf8)))) }; return f }
+    func put(_ id: UInt32, _ t: String, scrub: Bool = false) { texts[id] = t; var done = false; shelf.change(put: [(id, "Note \(id)", t)], scrub: scrub) { _ in done = true }; until { done }; shelf.settle(); wait(0.05) }
+    /// Opens the index and answers how many notes it still knows.
+    func open() -> Int { var n = -1; shelf.open(place, notes) { f, _ in n = f.notes.count }; until { n >= 0 }; return n }
+    func has(_ word: String) -> Bool { ((try? disk.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)) ?? []).contains { (try? Data(contentsOf: $0))?.range(of: Data(word.utf8)) != nil } }
+    func hits(_ q: String) -> [UInt32] { var h: [UInt32]?; shelf.search(q) { h = $0.map(\.id) }; until { h != nil }; return h! }
+    func files() -> [URL] { ((try? disk.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "seg" } }
+    func spoil(_ u: URL, at: Int) { var d = try! Data(contentsOf: u); d[at] ^= 0x10; try! d.write(to: u) }
+    Shelf.light = 0; Shelf.trial = 0.1
+    check(open() == 0, "a new index knows nothing")
+    for id in 1...5 as ClosedRange<UInt32> { put(id, "# Paper \(id)\n\nIt is about topic\(id).") }
+    put(6, "# Door zqhunter77\n\nThe code.")
+    check(has("zqhunter77"), "a title is on the disk as it was written")
+    put(6, "# Door {{secret:door}}\n\nThe code.", scrub: true)
+    check(!has("zqhunter77") && hits("zqhunter77").isEmpty, "a word that became a secret is in no file any more")
+    shelf.close(facts())
+    check(open() == 6 && hits("topic3 ") == [3], "all is there the next time", hits("topic3 "))
+    shelf.close(facts())
+    spoil(files()[0], at: 200)
+    check(open() == 0 && hits("topic3 ").isEmpty && files().isEmpty, "with one bit wrong nothing of it is used", files())
+    put(3, texts[3]!)
+    check(hits("topic3 ") == [3], "and notes are taken in again")
+    texts = [3: texts[3]!]
+    shelf.close(facts())
+    spoil(place.appendingPathComponent("facts"), at: 20)
+    check(open() == 0, "the same when the facts are wrong")
+    put(3, texts[3]!); shelf.close(facts())
+    texts[3] = "# Another text"
+    var f = facts(); f.notes[3]!.size = 1
+    _ = open(); shelf.close(f)
+    check(open() == 0, "a note whose text was not the one taken in is read again")
+    shelf.close(facts())
+    put(3, texts[3]!); _ = open(); put(3, texts[3]!); shelf.close(facts())
+    disk.createFile(atPath: place.appendingPathComponent("trying").path, contents: nil)
+    check(open() == 0, "an index that brought the app down is not opened again")
+    shelf.close(Facts())
+    exit(bad == 0 ? 0 : 1)
+}
+
 setenv("GALLEY_FOLDER", notes.path, 1)
 setenv("GALLEY_INDEX", root.appendingPathComponent("index").path, 1)
 setenv("GALLEY_CLAUDE", here.appendingPathComponent("tools/apptest/claude.py").path, 1)
@@ -52,13 +97,12 @@ let app = App(fonts: Type.folder, first: here.appendingPathComponent("app/first"
 NSApp.delegate = app
 app.shown = false
 
-/// How long the main thread was held up at most since it was last asked.
-var held = 0.0, beat = now()
-let pulse = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.afterWaiting.rawValue | CFRunLoopActivity.beforeWaiting.rawValue, true, 0) { _, a in
-    if a == .afterWaiting { beat = now() } else { held = max(held, ms(beat)) }
-}
-CFRunLoopAddObserver(CFRunLoopGetMain(), pulse, .commonModes)
-func stall() -> Double { defer { held = 0 }; return held }
+/// How long the main thread kept a caller waiting at most since it was last asked. A thread knocks every 2 ms.
+var held = 0.0
+let knocker = Thread { while true { let t = now(), back = DispatchSemaphore(value: 0); DispatchQueue.main.async { held = max(held, ms(t)); back.signal() }; back.wait(); usleep(2000) } }
+knocker.qualityOfService = .userInteractive
+knocker.start()
+func stall() -> Double { wait(0.02); defer { held = 0 }; return held }
 func memory() -> Int {
     var i = task_vm_info_data_t(), n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / 4)
     _ = withUnsafeMutablePointer(to: &i) { $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) } }
@@ -88,8 +132,10 @@ if mode == "stop" {
 check(until(120) { app.titles.count == count }, "all \(count) notes are known", app.titles.count)
 say("every title is known after", ms(t0))
 say("the main thread was held up for", stall())
-for _ in 0..<3 { wait(0.2); app.store.settle(); wait(0.1); app.shelf.settle() }
-wait(0.1)
+// Waited for on another thread, so that only what the app does itself holds up this one.
+var quiet = false
+DispatchQueue.global().async { for _ in 0..<3 { usleep(200_000); app.store.settle(); usleep(100_000); app.shelf.settle() }; DispatchQueue.main.async { quiet = true } }
+until { quiet }
 say("and for, while the folder was looked at", stall())
 say("all is quiet after", ms(t0))
 print("        \(told) files were read")
@@ -111,23 +157,24 @@ if mode == "again" {
     check(wrong.isEmpty, "every note that was changed is found by what it says now", wrong.prefix(5))
 }
 
-var d = Dice(x: 4242), took: [Double] = [], same = true, asked = 0
+var d = Dice(x: 4242), took: [(Double, String)] = [], same = true, asked = 0
 for k in 0..<(mode == "first" ? 300 : 100) {
     let n = 1 + k % 5
     var q = (0..<n).map { _ in some(&d) }.joined(separator: " ")
     if k % 3 == 0 { q = String(q.dropLast(q.count > 3 ? 1 : 0)) } else if k % 3 == 1 { q += " " }
     if k % 7 == 0 { q = title(d.next(count)) }
     let t = now(), a = find(q)
-    took.append(ms(t))
+    took.append((ms(t), q))
     let b = find(q, every: true)
     asked += 1
     if a.map(\.id) != b.map(\.id) { same = false; print("        differs: \(q)") }
 }
-took.sort()
+took.sort { $0.0 < $1.0 }
 check(same, "the best 40 of \(asked) questions are those of weighing every note")
-say("a search, half of them within", took[took.count / 2])
-say("19 of 20 within", took[took.count * 19 / 20])
-say("the longest", took.last!)
+say("a search, half of them within", took[took.count / 2].0)
+say("19 of 20 within", took[took.count * 19 / 20].0)
+say("the longest", took.last!.0)
+if args.contains("slow") { for t in took.suffix(10) { print("        \(Int(t.0)) ms: \(t.1)|") } }
 
 // A key, a save, and what they set off.
 _ = stall()
@@ -153,6 +200,13 @@ say("a save with another title", stall())
 check(find("Zz" ).contains { $0.id == n0.id }, "the new title is found")
 app.find("ba "); wait(0.3); app.find(""); wait(0.3)
 say("searching and back to the list", stall())
+// Many versions of a note, each on disk: what is out of date goes, and the files do not pile up.
+let light = Shelf.light, had = app.shelf.shape.onDisk
+Shelf.light = 0
+for i in 0..<12 { page.insertText("\(i)", replacementRange: page.selectedRange()); app.save(); wait(0.05); app.shelf.settle() }
+Shelf.light = light
+wait(0.1); app.shelf.settle()
+check(app.shelf.shape.onDisk <= had + 4, "old versions leave no files behind", (had, app.shelf.shape))
 t = now()
 var kin: Shelf.Kin?
 app.shelf.kin(n0.id, linked: []) { kin = $0 }; until { kin != nil }

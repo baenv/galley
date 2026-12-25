@@ -16,6 +16,8 @@ final class Store {
 
     let folder: URL
     private(set) var notes: [UInt32: Note] = [:]
+    /// The notes with the last changed first, but for those in `moved`.
+    private var ranked: [UInt32] = [], moved: Set<UInt32> = []
     /// Notes whose text came or changed, and notes that went. Texts that only we changed are not told.
     var onTexts: (([(id: UInt32, file: String, text: Text)], [UInt32]) -> Void)?
     var onList: (() -> Void)?
@@ -75,12 +77,34 @@ final class Store {
 
     // MARK: Asked from the main thread
 
+    private func put(_ id: UInt32, _ n: Note?) { notes[id] = n; moved.insert(id) }
+
+    /// All notes, the last changed first. Only those that moved since it was last asked are put in place anew.
+    func order() -> [UInt32] {
+        guard !moved.isEmpty else { return ranked }
+        defer { moved = [] }
+        func before(_ a: UInt32, _ b: UInt32) -> Bool { (notes[a]!.changed, a) > (notes[b]!.changed, b) }
+        if moved.count > 8 + ranked.count / 100 {
+            ranked = notes.values.map { ($0.changed.timeIntervalSinceReferenceDate, $0.id) }.sorted { $0 > $1 }.map(\.1)
+            return ranked
+        }
+        ranked.removeAll { moved.contains($0) }
+        for id in moved where notes[id] != nil {
+            var low = 0, high = ranked.count
+            while low < high { let mid = (low + high) / 2; if before(ranked[mid], id) { low = mid + 1 } else { high = mid } }
+            ranked.insert(id, at: low)
+        }
+        return ranked
+    }
+
     /// Starts from what was known of the files the last time, so that only those that changed are read.
     func start(from f: Facts) {
-        for (id, n) in f.notes { notes[id] = Note(id: id, name: Store.stem(URL(fileURLWithPath: n.name)), changed: n.changed, pending: false) }
+        // Only names that end in one of `kinds` get here, so what is after the last dot goes. A URL for each would take seconds.
+        for (id, n) in f.notes { put(id, Note(id: id, name: n.name.lastIndex(of: ".").map { String(n.name[..<$0]) } ?? n.name, changed: n.changed, pending: false)) }
+        let shown = notes
         work.async {
             self.last = max(self.last, f.last)
-            for (id, n) in f.notes { self.files[id] = File(url: self.folder.appendingPathComponent(n.name), size: n.size, changed: n.changed, inode: n.inode, print: n.print) }
+            for (id, n) in f.notes { self.files[id] = File(url: self.folder.appendingPathComponent(n.name), size: n.size, changed: n.changed, inode: n.inode, print: n.print, shown: shown[id]) }
         }
     }
 
@@ -142,7 +166,7 @@ final class Store {
     /// A new note. It gets a file once it has a word in it.
     @discardableResult func add(_ known: (UInt32) -> Void = { _ in }) -> UInt32 {
         let id = work.sync { () -> UInt32 in last += 1; files[last] = File(); return last }
-        notes[id] = Note(id: id, name: "Untitled", changed: Date(), pending: false)
+        put(id, Note(id: id, name: "Untitled", changed: Date(), pending: false))
         known(id)
         onList?()
         return id
@@ -150,7 +174,7 @@ final class Store {
 
     /// Writes a note's text. `seen` is the print of the file the text goes on from.
     func save(_ id: UInt32, _ text: String, seen: Data?, name: String? = nil, then: @escaping (Saved) -> Void) {
-        notes[id]?.changed = Date()
+        if var n = notes[id] { n.changed = Date(); put(id, n) }
         work.async { let s = self.write(id, text, seen, name); DispatchQueue.main.async { then(s) } }
     }
 
@@ -162,7 +186,7 @@ final class Store {
 
     /// Forgets a new note that never got a word.
     func forget(_ id: UInt32) {
-        notes[id] = nil
+        put(id, nil)
         work.async { if self.files[id]?.url == nil { self.files[id] = nil } }
         onList?()
     }
@@ -177,7 +201,7 @@ final class Store {
                 self.files[id] = nil
             } catch { self.say("This note could not be moved to the Trash: \(error.localizedDescription)"); DispatchQueue.main.async { then(nil) }; return }
             DispatchQueue.main.async {
-                self.notes[id] = nil
+                self.put(id, nil)
                 self.onTexts?([], [id])
                 self.onList?()
                 then(was.flatMap { w in (lies as URL?).map { Gone(id: id, from: w, to: $0) } })
@@ -373,8 +397,8 @@ final class Store {
         }
         let away = Array(gone), new = list
         DispatchQueue.main.async { [self] in
-            for id in away { notes[id] = nil }
-            for n in new { notes[n.id] = n }
+            for id in away { put(id, nil) }
+            for n in new { put(n.id, n) }
             if !away.isEmpty { onTexts?([], away) }
             if only == nil || !away.isEmpty || !new.isEmpty { onList?() }
         }
@@ -467,7 +491,7 @@ final class Store {
     private func tell(_ id: UInt32) {
         guard let f = files[id], let u = f.url else { return }
         files[id]?.shown = nil
-        DispatchQueue.main.async { self.notes[id] = Note(id: id, name: Store.stem(u), changed: f.changed, pending: false); self.onList?() }
+        DispatchQueue.main.async { self.put(id, Note(id: id, name: Store.stem(u), changed: f.changed, pending: false)); self.onList?() }
     }
 
     /// Turns each version iCloud could not merge into a note of its own.

@@ -88,7 +88,7 @@ private final class Ground {
 /// what is missing or damaged is made again from the notes.
 final class Shelf {
     struct Title: Equatable { let id: UInt32, title: String, spoken: Bool }
-    struct Hit: Decodable { let id: UInt32, title: String; var snippet: String, marks: [Int] }
+    struct Hit: Decodable { let id: UInt32, title: String; var snippet = "", marks: [Int] = []; private enum CodingKeys: CodingKey { case id, title } }
     struct Near: Decodable, Equatable { let id: UInt32, title: String, why: String }
     /// What a request asks for, and the notes it is about.
     struct Wish: Decodable { struct Note: Decodable { let id: UInt32, title: String }; var kind = "other", about = "", notes: [Note] = [] }
@@ -97,7 +97,7 @@ final class Shelf {
     struct Whole: Decodable { var text = "", left = 0 }
     struct Kin: Equatable { var back: [Near] = [], related: [Near] = [] }
     /// What is called otherwise than before, and all titles as the desk takes them, when any is.
-    struct News { var titles: [Title] = [], gone: [UInt32] = [], roll: Data? }
+    struct News { var titles: [Title] = [], gone: [UInt32] = [], names: UInt64? }
 
     private struct Segment {
         /// The name of its file, or nil while it is only in memory.
@@ -287,7 +287,7 @@ final class Shelf {
         if more && !all { return News() }
         var out = owed
         owed = News()
-        if all || !out.titles.isEmpty || !out.gone.isEmpty { out.roll = took(galley_index_roll(index)) }
+        if all || !out.titles.isEmpty || !out.gone.isEmpty { out.names = galley_index_names(index) }
         return out
     }
 
@@ -389,6 +389,12 @@ final class Shelf {
     static var light = 4 << 20, trial = 8.0
 
     private func tidy() {
+        // Where every note is out there is nothing to join.
+        for i in segments.indices.reversed() where !segments[i].busy && segments[i].out == segments[i].docs {
+            let s = segments.remove(at: i)
+            if s.file != nil { unlisted = true }
+            let_go(s)
+        }
         let light = inMemory
         if folder != nil, light.reduce(0, { $0 + segments[$1].size }) > Shelf.light { flush(); DispatchQueue.main.async { self.onKept?() } }
         else if light.count > 8 {

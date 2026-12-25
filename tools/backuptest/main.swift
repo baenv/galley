@@ -48,8 +48,10 @@ check(names("mật khẩu: meo123".decomposedStringWithCanonicalMapping).count =
 check(names("password: $ecr3t!x") == ["password=$ecr3t!x"], "a password that starts with a dollar", names("password: $ecr3t!x"))
 check(Secrets.named("password- hunter22") && !Secrets.named("password- \(Secrets.name("password"))") && !Secrets.named("Lecture 7 - Diffusion"), "a secret in the name of a file")
 check(Secrets.places(of: "4821", chosen: NSRange(location: 5, length: 4), in: "PIN: 4821 {{secret:a-4821}} 48215 4821") .map(\.location) == [5, 34], "only whole words outside marks", Secrets.places(of: "4821", chosen: NSRange(location: 5, length: 4), in: "PIN: 4821 {{secret:a-4821}} 48215 4821"))
-let clock = Date(); for s in ["-", "_", "a-", "eyJ-", "a.b"] { _ = Secrets.find(String(repeating: s, count: 20000)) }
-check(Date().timeIntervalSince(clock) < 2, "long rows of signs are looked through quickly", Date().timeIntervalSince(clock))
+let clock = Darwin.clock(); for s in ["-", "_", "a-", "eyJ-", "a.b"] { _ = Secrets.find(String(repeating: s, count: 20000)) }
+// The time of this program alone, however busy the Mac is.
+let spent = Double(Darwin.clock() - clock) / Double(CLOCKS_PER_SEC)
+check(spent < 2, "long rows of signs are looked through quickly", spent)
 for f in try FileManager.default.contentsOfDirectory(atPath: "app/first") + ["../../samples/lecture.md"] { check(Secrets.find(try String(contentsOfFile: "app/first/\(f)", encoding: .utf8)).isEmpty, "no secret in \(f)") }
 
 let box = Keychain(service: "local.galley.test-\(getpid())")

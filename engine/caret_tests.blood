@@ -38,7 +38,7 @@ priv fn Desk.astray(mut d: Desk, t: [u8], caret: u64) -> str {
 test "every letter knows its place, wherever the caret is" {
     provide { std.sys.Host } {
         let d = test_desk()?
-        d.know("7\t1\tFourier Series\n")
+        d.names = Names.build(["Fourier Series"], [7], [true])
         let notes = [
             "# On *Light*\n\nIt is **bold *both* on**\nnow, efficient \"quotes\" and dashes -- yes. See [a](http://b.c \"t\") and `x_1` or ``a `b` ``.\n",
             "a\\*b &amp; x \\[y\\] <http://a.org> https://b.org ![pic](a.png) then ![](none.png) end\n",

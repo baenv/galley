@@ -223,7 +223,9 @@ pub fn Quest.search(mut q: Quest, number: u32, t: [u8], dead: [u8], every: bool)
                 for c in 0..g.curs.len() { if g.curs[c].doc == doc { let v = q.worth(g.idfs[c], g.curs[c].weights[g.curs[c].i], length); if v > top { top = v } } }
                 worth += top + q.each
             }
-            if have == real && !q.alike && real == q.words.len() { worth += q.row(groups[0..real], t, doc, mut first, mut more) }
+            // Where the words stand is only read when that can still get the note among the best.
+            let hope = extra + (if n > real && groups[real].doc == doc { q.sum } else { 0.0 })
+            if have == real && !q.alike && real == q.words.len() && (every || worth + hope >= bar) { worth += q.row(groups[0..real], t, doc, mut first, mut more) }
             if worth >= bar { q.keep(Best { id: s.id(t, doc), worth, seg: number, doc }) }
         }
         for k in 0..p + 1 { groups[order[k]].seek(t, doc + 1) }

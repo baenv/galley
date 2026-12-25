@@ -19,7 +19,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     var onLink: ((Int) -> Void)?
     /// What a link says when the pointer rests on it, and whether it takes the Command key to follow it.
     var link: ((Int) -> (tip: String, found: Bool)?)?
-    var titles: () -> [String] = { [] }
+    var likely: (String, @escaping ([String]) -> Void) -> Void = { _, _ in }
     /// Takes a picture that was dropped or pasted and answers what a note calls it.
     var takePicture: ((Data, String, String) -> String?)?
     /// Lines whose formatting was undone. They stay as they were typed.
@@ -607,11 +607,12 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     private func offer() {
         guard let from = linkStart(), window?.firstResponder === self else { picks.hide(); return }
         let part = text.substring(with: NSRange(location: from, length: selectedRange().location - from))
-        func rank(_ t: String) -> (Int, String) { (t.range(of: part, options: [.caseInsensitive, .diacriticInsensitive, .anchored]) != nil ? 0 : 1, t.lowercased()) }
-        let all = titles().filter { part.isEmpty || $0.range(of: part, options: [.caseInsensitive, .diacriticInsensitive]) != nil }.sorted { rank($0) < rank($1) }
-        if all.isEmpty { picks.hide(); return }
-        picks.show(Array(all.prefix(8)))
-        point()
+        likely(part) { [weak self] all in
+            guard let self, linkStart() == from, text.substring(with: NSRange(location: from, length: selectedRange().location - from)) == part else { return }
+            if all.isEmpty { picks.hide(); return }
+            picks.show(all)
+            point()
+        }
     }
 
     private func take(_ title: String) {

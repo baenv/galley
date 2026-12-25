@@ -46,7 +46,8 @@ final class Desk {
     func snap(_ at: Int) -> Int { Int(galley_desk_snap(desk, UInt64(at))) }
     func extent(_ page: Int) -> (top: CGFloat, bottom: CGFloat) { let e = galley_desk_extent(desk, UInt64(page)); return (CGFloat(Float(bitPattern: UInt32(truncatingIfNeeded: e))), CGFloat(Float(bitPattern: UInt32(e >> 32)))) }
     func image(_ name: String, _ size: CGSize) { Data(name.utf8).bytes { galley_desk_image(desk, $0, $1, Float(size.width), Float(size.height)) } }
-    func know(_ titles: Data) { titles.bytes { galley_desk_know(desk, $0, $1) } }
+    /// Takes the table of all titles that the shelf made. It can be taken once.
+    func know(_ names: UInt64) { galley_desk_know(desk, names) }
     func stamp(_ page: Int) -> UInt64 { galley_desk_stamp(desk, UInt64(page)) }
     func page(_ page: Int) -> Sheet { Sheet(take(galley_desk_page(desk, UInt64(page)))) }
     var latex: String { String(decoding: take(galley_desk_latex(desk)), as: UTF8.self) }

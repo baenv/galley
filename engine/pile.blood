@@ -1,0 +1,266 @@
+/// Some notes with their texts, to compare or to combine them.
+namespace galley
+
+priv struct Doc { id: u32, title: str, text: str, source: str }
+
+pub struct Pile { docs: Vec<Doc> }
+
+pub fn Pile.new() -> Pile { Pile { docs: [] } }
+
+/// Adds a note. `file` is what its file is called, which is its title when the text has none.
+pub fn Pile.put(mut s: Pile, id: u32, file: str, source: [u8]) {
+    let n = Note.read(source, Names.none(), id)
+    s.docs.push(Doc { id, title: if n.title.len() > 0 { n.title.clone() } else { file.clone() }, text: n.plain(), source: std.text.from_utf8_lossy(source) })
+}
+
+/// Two notes that say the same. `kind` is same, inside when all of `less` stands in `more`, or close;
+/// `share` is how much of `less` stands in `more`, in hundredths.
+@derive(std.Json, Eq)
+pub struct Twin { more: u32, less: u32, kind: str, share: u64 }
+
+/// How many words stand in a row in a shingle.
+const ROW: u64 = 5
+
+/// The runs of words of a text, each as a number, without repeats.
+priv fn shingles(text: str) -> Vec<u64> {
+    let words: Vec<u64> = []
+    each_word(std.bytes.of_str(text)) { w, _, _ =>
+        let h: u64 = 14695981039346656037
+        for b in std.bytes.of_str(w) { h = (h ^ b.to_u64()).wrapping_mul(1099511628211) }
+        words.push(h)
+    }
+    let out: Vec<u64> = []
+    if words.len() == 0 { return out }
+    let row = std.num.min(ROW, words.len())
+    for i in 0..words.len() - row + 1 {
+        let h: u64 = 14695981039346656037
+        for k in i..i + row { h = (h ^ words[k]).wrapping_mul(1099511628211) }
+        out.push(h)
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// Notes that say the same as another, by the runs of five words they share. Every pair is counted, not guessed.
+pub fn Pile.twins(s: Pile) -> Vec<Twin> {
+    let runs = [shingles(d.text) for d in s.docs]
+    let holders: Map<u64, Vec<u32>> = Map.new()
+    let shared: Map<u64, u32> = Map.new()
+    for d in 0..runs.len() {
+        for r in runs[d] {
+            let had = holders.get_cloned(r) ?? []
+            // What stands in very many notes is a form, and says nothing.
+            if had.len() < 40 { for e in had { let pair = e.to_u64() << 32 | d; shared.insert(pair, (shared.get_cloned(pair) ?? 0) + 1) } }
+            had.push(d.to_u32())
+            holders.insert(r, had)
+        }
+    }
+    let out: Vec<Twin> = []
+    for (pair, n) in shared.into_entries() {
+        let (a, b) = (pair >> 32, pair & 0xFFFF_FFFF)
+        let (more, less) = if runs[a].len() >= runs[b].len() { (a, b) } else { (b, a) }
+        let (big, small) = (runs[more].len(), runs[less].len())
+        let share = n.to_u64() * 100 / small
+        if share < 50 { continue }
+        // The runs only find the pair. Whether nothing would be lost is asked of the texts themselves.
+        let kind = s.docs[more].holds(s.docs[less])
+        out.push(Twin { more: s.docs[more].id, less: s.docs[less].id, kind, share })
+    }
+    out.sort_by { a, b => if a.share != b.share { b.share.cmp(a.share) } else { (a.more.to_u64() << 32 | a.less.to_u64()).cmp(b.more.to_u64() << 32 | b.less.to_u64()) } }
+    out
+}
+
+/// Whether another note says anything this one does not: "same", "inside" when this one says more, or "close".
+priv fn Doc.holds(d: Doc, o: Doc) -> str {
+    let (mine, its) = (sayings(d), sayings(o))
+    if mine == its { return "same" }
+    let known: Map<str, bool> = Map.new()
+    for x in mine { known.insert(x.clone(), true) }
+    let all = its.all { x => known.get_cloned(x) is .Some(_) }
+    if all { "inside" } else { "close" }
+}
+
+/// Every part of a note, as what it says, with what stands above it about who and when.
+priv fn sayings(d: Doc) -> Vec<str> {
+    let t = std.bytes.of_str(d.source)
+    let out = [said(t[p.from..p.to], p.fixed) for p in parts(t)]
+    if front_end(t) > 0 { out.push(said(t[0..front_end(t)], true)) }
+    out
+}
+
+/// One note made of several. `left` counts the paragraphs that stood twice and stand once now.
+@derive(std.Json)
+pub struct Whole { text: str, left: u64 }
+
+/// A stretch of a source between empty lines: a heading of a level, code or math as a whole, or text.
+priv struct Part { from: u64, to: u64, head: u64 = 0, fixed: bool = false }
+
+priv fn parts(t: [u8]) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let at: u64 = 0
+    // The lines at the very top that say who and when belong to the note as a file.
+    if front_end(t) > 0 { at = std.num.min(front_end(t) + 1, t.len()) }
+    let open: Option<Part> = .None
+    let fence: Option<[u8]> = .None
+    while at < t.len() {
+        let end = line_end(t, at)
+        let w = trim(t, at, end)
+        let line = t[w.from..w.to]
+        if fence is .Some(f) {
+            if open is .Some(p) { open = .Some(Part { from: p.from, to: end, fixed: true }) }
+            if starts(line, 0, f) || f[0] == '$' && line.len() >= 2 && line[line.len() - 1] == '$' && line[line.len() - 2] == '$' { fence = .None; if open is .Some(p) { out.push(p) }; open = .None }
+            at = end + 1
+            continue
+        }
+        let marks: u64 = 0
+        while marks < line.len() && line[marks] == '#' { marks += 1 }
+        let opens = starts(line, 0, b"```") || starts(line, 0, b"~~~") || starts(line, 0, b"$$") && !(line.len() > 3 && line[line.len() - 1] == '$' && line[line.len() - 2] == '$')
+        if line.len() == 0 || opens || marks > 0 && marks < 7 && marks < line.len() && line[marks] == ' ' {
+            // Math and code inside a list item stay with it.
+            let within = opens && w.from > at && open is .Some(_)
+            if !within { if open is .Some(p) { out.push(p) }; open = .None }
+            if opens { fence = .Some(if line[0] == '`' { b"```" } else if line[0] == '~' { b"~~~" } else { b"$$" }); if !within { open = .Some(Part { from: at, to: end, fixed: true }) } }
+            else if line.len() > 0 { out.push(Part { from: w.from, to: w.to, head: marks }) }
+        }
+        else { open = .Some(Part { from: if open is .Some(p) { p.from } else { at }, to: end }) }
+        at = end + 1
+    }
+    if open is .Some(p) { out.push(p) }
+    out
+}
+
+/// What a part says as one string, to tell whether it stood there before. Only how its lines are broken makes
+/// no difference: a sign, a capital or an accent does. Code and math count to the letter.
+priv fn said(t: [u8], fixed: bool) -> str {
+    if fixed { return "\n${std.text.from_utf8_lossy(t)}" }
+    let out = std.bytes.Bytes.new()
+    let gap = false
+    for i in 0..t.len() {
+        if is_blank(t, i, i + 1) || t[i] == '\n' { gap = true; continue }
+        if gap && out.len() > 0 { out.push_byte(' ') }
+        gap = false
+        out.push_byte(t[i])
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The same for parts long enough to be twins, and nothing for short ones.
+priv fn gist(t: [u8], fixed: bool) -> Option<str> {
+    let n: u64 = 0
+    each_word(t) { _, _, _ => n += 1 }
+    if n >= 6 { .Some(said(t, fixed)) } else { .None }
+}
+
+/// The names of the footnotes a text explains.
+priv fn feet(t: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < t.len() {
+        let end = line_end(t, at)
+        let w = trim(t, at, end)
+        if starts(t, w.from, b"[^") {
+            let k = w.from + 2
+            while k < w.to && t[k] != ']' { k += 1 }
+            if k + 1 < w.to && t[k + 1] == ':' { out.push(slice_str(t, Slice { from: w.from + 2, to: k })) }
+        }
+        at = end + 1
+    }
+    out
+}
+
+/// A heading that waits for something to stand under it. `lost` when what stood there was left out.
+priv struct Head { level: u64, text: str, lost: bool = false }
+
+/// Lets go of the headings from `level` on, because the next one ends them. One is dropped when all that stood
+/// under it was left out and its words stood over something before.
+priv fn settle(mut out: str, mut heads: Vec<Head>, mut known: Map<str, bool>, level: u64) {
+    while heads.len() > 0 && heads[heads.len() - 1].level >= level {
+        let h = heads[heads.len() - 1]
+        if h.lost && known.get_cloned(title_of(h.text)) is .Some(_) { heads.items.truncate(heads.len() - 1); continue }
+        stand(mut out, mut heads, mut known)
+    }
+}
+
+/// Writes the headings that wait.
+priv fn stand(mut out: str, mut heads: Vec<Head>, mut known: Map<str, bool>) {
+    for h in heads { out.push("\n${h.text}\n"); known.insert(title_of(h.text), true) }
+    heads.clear()
+}
+
+/// The words of a heading, without its marks.
+priv fn title_of(s: str) -> str {
+    let k: u64 = 0
+    while k < s.len() && s.byte(k) == '#' { k += 1 }
+    "# ${std.text.trim(s[k..s.len()])}"
+}
+
+/// The lines of the front matter, but for the title the note goes by.
+priv fn rest_of_front(t: [u8], title: str) -> str {
+    let out: Vec<str> = []
+    let (at, last) = (line_end(t, 0) + 1, front_end(t))
+    while at < last {
+        let end = line_end(t, at)
+        let line = slice_str(t, trim(t, at, end))
+        at = end + 1
+        if line == "---" || line.len() == 0 || line.starts_with("title:") && line.contains(title) { continue }
+        out.push(line)
+    }
+    std.text.join(out, "\n")
+}
+
+/// Puts notes one after the other under one title, each as a section. No word is written anew: a paragraph
+/// that stood in one of them already is left out, and footnotes with one name get two. With no title, the
+/// notes keep their own headings, which for one note just takes its repeats out.
+pub fn Pile.merge(s: Pile, title: str, ids: [u32]) -> Whole {
+    let out = if title.len() > 0 { "# $title\n" } else { "" }
+    let seen: Vec<str> = []
+    let known: Map<str, bool> = Map.new()
+    let heads: Vec<Head> = []
+    let left: u64 = 0
+    let number: u64 = 0
+    for id in ids {
+        let d = s.docs[s.docs.find_index({ d => d.id == id }) ?? continue]
+        number += 1
+        let t = std.bytes.of_str(d.source)
+        settle(mut out, mut heads, mut known, 0)
+        if title.len() > 0 { heads.push(Head { level: 0, text: "## ${d.title}" }) }
+        let names: Vec<(str, str)> = []
+        for f in feet(t) { if seen.contains(f) { names.push((f.clone(), "$f-$number")) } else { seen.push(f.clone()) } }
+        let list = parts(t)
+        if front_end(t) > 0 {
+            if title.len() == 0 { out.push("${std.text.from_utf8_lossy(t[0..front_end(t)])}\n") }
+            else {
+                // Who and when is said below the title, as it stood.
+                let above = rest_of_front(t, d.title)
+                if above.len() > 0 { stand(mut out, mut heads, mut known); out.push("\n$above\n") }
+            }
+        }
+        for i in 0..list.len() {
+            let p = list[i]
+            let body = std.text.from_utf8_lossy(t[p.from..p.to])
+            if p.head > 0 {
+                let words = body[p.head..body.len()].clone()
+                if title.len() > 0 && i == 0 && std.text.trim(words) == d.title { continue }
+                settle(mut out, mut heads, mut known, p.head)
+                let marks = if title.len() == 0 { p.head } else { std.num.min(std.num.max(p.head + 1, 3), 6) }
+                let text = ""
+                for _ in 0..marks { text.push("#") }
+                text.push(words)
+                heads.push(Head { level: p.head, text })
+                continue
+            }
+            if !p.fixed { for n in names { body = std.text.replace(body, "[^${n.0}]", "[^${n.1}]") } }
+            // What goes on from a part keeps it there.
+            let held = i + 1 < list.len() && list[i + 1].head == 0 && t[list[i + 1].from] == ' '
+            if gist(std.bytes.of_str(body), p.fixed) is .Some(g) {
+                if known.get_cloned(g) is .Some(_) && !held { left += 1; for h in mut heads { h.lost = true }; continue }
+                known.insert(g.clone(), true)
+            }
+            stand(mut out, mut heads, mut known)
+            out.push("\n$body\n")
+        }
+    }
+    settle(mut out, mut heads, mut known, 0)
+    Whole { text: if title.len() == 0 { "${std.text.trim(out)}\n" } else { out }, left }
+}

@@ -23,15 +23,12 @@ extension App {
     func name(_ id: UInt32) -> String {
         let file = store.notes[id]?.name ?? "Untitled"
         guard let title = id == now && !facts.title.isEmpty ? facts.title : titles[id]?.title, !Store.isUntitled(title) else { return file }
-        return title != file && titles.contains { $0.key != id && $0.value.title == title } ? "\(title) (\(file))" : title
+        return title != file && called[title, default: 0] > (titles[id]?.title == title ? 1 : 0) ? "\(title) (\(file))" : title
     }
-    /// The same for a whole list, looking at each title once.
-    func names(_ all: [Store.Note]) -> [UInt32: String] {
-        let shared = Dictionary(all.compactMap { titles[$0.id]?.title }.map { ($0, 1) }, uniquingKeysWith: +)
-        return Dictionary(uniqueKeysWithValues: all.map { n in
-            guard let t = titles[n.id]?.title, !Store.isUntitled(t) else { return (n.id, n.name) }
-            return (n.id, t != n.name && shared[t, default: 0] > 1 ? "\(t) (\(n.name))" : t)
-        })
+    /// The same for the list, which shows the title that was last saved.
+    func entry(_ n: Store.Note) -> String {
+        guard let t = titles[n.id]?.title, !Store.isUntitled(t) else { return n.name }
+        return t != n.name && called[t, default: 0] > 1 ? "\(t) (\(n.name))" : t
     }
     private func count(_ n: Int, _ one: String = "note", _ many: String? = nil) -> String { "\(n) \(n == 1 ? one : many ?? one + "s")" }
 

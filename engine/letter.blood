@@ -34,6 +34,7 @@ pub fn lower(cp: u32) -> u32 {
     if cp < 0x80 { return if cp >= 'A' && cp <= 'Z' { cp + 32 } else { cp } }
     if cp >= 0xC0 && cp <= 0xDE && cp != 0xD7 { return cp + 32 }
     if (cp >= 0x100 && cp < 0x130) || (cp >= 0x14A && cp < 0x178) || (cp >= 0x1E00 && cp < 0x1E96) || (cp >= 0x1EA0 && cp < 0x1F00) { return cp | 1 }
+    if cp == 0x1A0 || cp == 0x1AF { return cp + 1 }
     if (cp >= 0x391 && cp <= 0x3A9) || (cp >= 0x410 && cp <= 0x42F) { return cp + 32 }
     cp
 }
@@ -57,6 +58,10 @@ pub fn is_word(cp: u32) -> bool {
     if cp < 0x80 { return (cp >= '0' && cp <= '9') || (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') }
     if cp < 0xC0 { return cp == 0xAA || cp == 0xB5 || cp == 0xBA }
     cp != 0xD7 && cp != 0xF7 && !(cp >= 0x2000 && cp < 0x2C00) && !(cp >= 0x3000 && cp < 0x3040) && !(cp >= 0xE000 && cp < 0xF900) && cp != 0xFFFD
+}
+
+test "all Vietnamese capitals have a small letter" {
+    for p in [("ĂÂĐÊÔƠƯ", "ăâđêôơư"), ("ÀÁẢÃẠỜỚỞỠỢỪỨỬỮỰỲÝỶỸỴ", "àáảãạờớởỡợừứửữựỳýỷỹỵ")] { assert (folded(std.bytes.of_str(p.0)).to_str() ?? "") == p.1 }
 }
 
 test "letters lose case and accents" {

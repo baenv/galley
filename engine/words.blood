@@ -1,0 +1,88 @@
+/// Words: which count, how they are looked up, and the part of a text that shows them best.
+namespace galley
+
+/// Words so common that they say nothing about a note.
+const COMMON: str = "a about after all also an and any are as at be because been but by can could did do does each for from had has have how i if in into is it its just like may more most my no not of on one or our out over so some such than that the their them then there these they this those to two up us use was we were what when which while who will with would you your"
+
+/// A word as it is looked up: no accents, lower case, no plural.
+fn stem(word: str) -> str {
+    let n = word.len()
+    if n > 4 && word.ends_with("ies") && !word.ends_with("eies") && !word.ends_with("aies") { return "${word[0..n - 3]}y" }
+    if n > 3 && word.ends_with("s") && !word.ends_with("ss") && !word.ends_with("us") && !word.ends_with("is") { return word[0..n - 1].clone() }
+    word.clone()
+}
+
+/// Calls `each` with every word of a text and where it stands.
+fn each_word(t: [u8], each: (str, u64, u64) -> ()) {
+    let word = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let from: u64 = 0
+    while at <= t.len() {
+        let c = if at < t.len() { char_at(t, at) } else { Char { cp: ' ', len: 1 } }
+        if is_word(c.cp) {
+            if word.len() == 0 { from = at }
+            push_char(mut word, bare(c.cp))
+        }
+        else if word.len() > 0 {
+            each(word.to_str() ?? "", from, at)
+            word.clear()
+        }
+        at += c.len
+    }
+}
+
+/// The text of a note as a reader sees it, one block to a line.
+pub fn Note.plain(n: Note) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in n.blocks {
+        if b.kind is .Table || b.count == 0 { continue }
+        for i in b.first..b.first + b.count {
+            let p = n.pieces[i]
+            match p.op {
+                .Text | .Math | .Display => out.push_bytes(n.text.view_of()[p.from..p.to]),
+                .Break => out.push_byte(' '),
+                _ => {}
+            }
+        }
+        out.push_byte('\n')
+    }
+    out.to_str() ?? ""
+}
+
+/// The part of a text around the closest group of found words.
+priv fn excerpt(text: str, words: [str], open: bool) -> (str, Vec<u32>) {
+    let t = std.bytes.of_str(text)
+    let hits: Vec<(u64, u64, u64)> = []
+    each_word(t) { w, from, to =>
+        for i in 0..words.len() {
+            if stem(w) == stem(words[i]) || (open && i + 1 == words.len() && w.starts_with(words[i])) { hits.push((from, to, i)); break }
+        }
+    }
+    let (best, most): (u64, u64) = (0, 0)
+    for i in 0..hits.len() {
+        let seen: u64 = 0
+        for k in i..hits.len() {
+            if hits[k].0 > hits[i].0 + 110 { break }
+            seen |= 1 << std.num.min(hits[k].2, 63)
+        }
+        let n = seen.popcount()
+        if n > most { most = n; best = i }
+    }
+    let start = if hits.len() > 0 { hits[best].0 } else { 0 }
+    let from = text.floor_char_boundary(if start > 40 { start - 40 } else { 0 })
+    while from > 0 && from < start && !is_gap(t[from]) { from += 1 }
+    from = text.floor_char_boundary(from)
+    let to = text.floor_char_boundary(std.num.min(from + 160, t.len()))
+    let out = std.bytes.Bytes.new()
+    let marks: Vec<u32> = []
+    let (at, count, next): (u64, u32, u64) = (from, 0, 0)
+    while at < to {
+        while next < hits.len() && hits[next].1 <= at { next += 1 }
+        if next < hits.len() && hits[next].0 == at { marks.push(count); let end = std.num.min(hits[next].1, to); let k = at; while k < end { let c = char_at(t, k); push_char(mut out, c.cp); k += c.len; count += 1 }; marks.push(count); at = end; next += 1; continue }
+        let c = char_at(t, at)
+        push_char(mut out, if c.cp < ' ' { ' ' } else { c.cp })
+        at += c.len
+        count += 1
+    }
+    (out.to_str() ?? "", marks)
+}

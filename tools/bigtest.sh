@@ -12,6 +12,8 @@ trap 'rm -r $dir' EXIT
 bad=0
 $b make $dir $n
 mkdir $dir/turns
+print "== harm"
+$b harm $dir || bad=1
 print "== first start"
 $b first $dir || bad=1
 # Two changed, one new, one under another name: that is four to read. One is gone.

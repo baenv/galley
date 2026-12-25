@@ -60,6 +60,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var pictures: [String: CGImage] = [:], missing: Set<String> = []
 
     var titles: [UInt32: Shelf.Title] = [:]
+    /// How many notes have a title, and how often the titles changed.
+    var called: [String: Int] = [:], titled = 0
+    let offers = Offers()
     /// Whether something was put away just now whose letters must leave the index on disk.
     var hid = false
     private var hits: [Shelf.Hit]?
@@ -200,7 +203,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private func listen() {
         editor.onEdit = { [weak self] in self?.edited() }
         editor.onCaret = { [weak self] in self?.set(soon: true) }
-        editor.titles = { [weak self] in self.map { s in s.titles.values.filter { $0.id != s.now }.map(\.title) } ?? [] }
+        editor.likely = { [weak self] part, then in if let self { offers.like(part, titles, turn: titled, but: now, then: then) } }
         editor.takePicture = { [weak self] d, name, ext in
             guard let self else { return nil }
             do { return try store.picture(d, name, ext) } catch { strip.say("That picture could not be kept: \(error.localizedDescription)"); return nil }
@@ -262,23 +265,25 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     // MARK: The list
 
     private func listed() {
-        let notes = store.notes.values.sorted { ($0.changed, $0.id) > ($1.changed, $1.id) }
-        if !started, !notes.isEmpty {
+        let order = store.order()
+        if !started, !order.isEmpty {
             started = true
-            let last = UserDefaults.standard.string(forKey: "open")
-            open((notes.first { $0.name == last } ?? notes.first { $0.name.hasPrefix("Welcome") } ?? notes[0]).id)
-        } else if now == nil, started, let first = notes.first { open(first.id) }
+            let last = UserDefaults.standard.string(forKey: "open"), notes = store.notes
+            open(order.first { notes[$0]?.name == last } ?? order.first { notes[$0]?.name.hasPrefix("Welcome") ?? false } ?? order[0])
+        } else if now == nil, started, let first = order.first { open(first) }
         // It has come from iCloud, or can be read again.
         if coming, let id = now, store.notes[id]?.pending == false { bring(id) }
         if let hits { show(hits); return }
-        var rows: [List.Row] = [.head("notes", notes.count)]
-        let names = self.names(notes)
-        rows += notes.map { .note(id: $0.id, title: names[$0.id] ?? $0.name, when: $0.pending ? "coming" : App.ago($0.changed), far: $0.pending) }
-        if notes.isEmpty { rows.append(.say("No notes yet. Start one with new note, or put Markdown files in the folder.")) }
-        list.show(rows, chosen: now)
+        if order.isEmpty { list.show([.head("notes", 0), .say("No notes yet. Start one with new note, or put Markdown files in the folder.")], chosen: now); return }
+        // Rows are made when they are seen, so it does not matter how many there are.
+        let rows = List.Rows(order.count + 1) { [weak self] i in
+            guard i > 0 else { return .head("notes", order.count) }
+            let id = order[i - 1]
+            guard let self, let n = store.notes[id] else { return .note(id: id, title: "", when: "", far: false) }
+            return .note(id: id, title: entry(n), when: n.pending ? "coming" : App.ago(n.changed), far: n.pending)
+        }
+        list.show(rows, chosen: now, at: now.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 })
     }
-
-
 
     private static func ago(_ d: Date) -> String {
         let s = max(0, Date().timeIntervalSince(d))
@@ -301,9 +306,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     /// Takes in the titles of all notes, which is what links go by.
     func learn(_ n: Shelf.News) {
-        for id in n.gone { titles[id] = nil }
-        for t in n.titles { titles[t.id] = t }
-        if let roll = n.roll { desk.know(roll); if now != nil { set() }; listed() }
+        func count(_ t: String?, _ by: Int) { if let t { let c = called[t, default: 0] + by; called[t] = c > 0 ? c : nil } }
+        for id in n.gone { count(titles.removeValue(forKey: id)?.title, -1) }
+        for t in n.titles { count(titles.updateValue(t, forKey: t.id)?.title, -1); count(t.title, 1) }
+        if !n.gone.isEmpty || !n.titles.isEmpty { titled += 1 }
+        if let names = n.names { desk.know(names); if now != nil { set() }; listed() }
         relate()
         if let _ = hits { find(search.stringValue) }
     }
@@ -684,7 +691,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         store = Store(folder: Place.inCloud)
         place = .cloud
         started = false
-        titles = [:]
+        titles = [:]; called = [:]; titled += 1
         lookAfter()
         hear()
         backup?.start()

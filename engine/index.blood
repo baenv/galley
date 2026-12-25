@@ -135,11 +135,14 @@ pub fn Index.forget(mut x: Index, id: u32) {
     if k.to_u64() < x.names.len() { x.at.insert(x.names[k.to_u64()].id, k) }
 }
 
-/// All titles in the order of the ids, as `Desk.know` reads them.
-pub fn Index.roll(x: Index, mut out: std.bytes.Bytes) {
+/// All titles as a desk looks for them. Of two alike the one of the first note is meant.
+pub fn Index.called(x: Index) -> Names {
     let order = [(x.names[i].id, i) for i in 0..x.names.len()]
     order.sort_by { a, b => a.0.cmp(b.0) }
-    for o in order { let c = x.names[o.1]; out.push_str(if c.spoken { "${c.id}\t1\t${c.title}\n" } else { "${c.id}\t0\t${c.title}\n" }) }
+    let titles: Vec<str> = [x.names[o.1].title.clone() for o in order]
+    let ids: Vec<u32> = [o.0 for o in order]
+    let spoken: Vec<bool> = [x.names[o.1].spoken for o in order]
+    Names.build(titles, ids, spoken)
 }
 
 /// The ids of all notes, each with the print of its text.
@@ -163,12 +166,15 @@ priv fn Quest.run(mut q: Quest, all: [u8], lots: [Lot], every: bool = false) {
     if q.most == ALL_OF_THEM { q.best.sort_by { a, b => if a.worth == b.worth { a.id.cmp(b.id) } else { sp(b.worth.to_f32()).cmp(sp(a.worth.to_f32())) } } }
 }
 
+@derive(std.Json)
+pub struct Hit { id: u32, title: str }
+
 /// Notes that answer a question, best first. Their snippets are made one by one, from their texts. `every` weighs
 /// every note, to compare with.
 pub fn Index.search(x: Index, all: [u8], table: [u8], query: str, most: u64, every: bool = false) -> Vec<Hit> {
     let q = Quest.new(query, most)
     q.run(all, lots_of(all, table), every)
-    [Hit { id: b.id, title: x.title(b.id), snippet: "", marks: [], score: b.worth.to_f32() } for b in q.best]
+    [Hit { id: b.id, title: x.title(b.id) } for b in q.best]
 }
 
 @derive(std.Json)
@@ -259,6 +265,9 @@ priv fn Worths.gist(mut w: Worths, all: [u8], lot: u64, doc: u32) -> Gist {
     g.size = g.size.sqrt()
     g
 }
+
+@derive(std.Json)
+pub struct Near { id: u32, title: str, why: str }
 
 /// Notes close to a note that has no link to them: the cosine of the notes' term weights, looked at for those
 /// that share its heaviest words. `linked` are left out.

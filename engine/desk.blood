@@ -69,23 +69,6 @@ pub fn Desk.image(mut d: Desk, name: str, w: f32, h: f32) {
     d.book.forget()
 }
 
-/// The titles of all notes, one to a line: "id, tab, 1 when it may be looked for in plain text, tab, title".
-pub fn Desk.know(mut d: Desk, list: str) {
-    let titles: Vec<str> = []
-    let ids: Vec<u32> = []
-    let spoken: Vec<bool> = []
-    let t = std.bytes.of_str(list)
-    let at: u64 = 0
-    while at < t.len() {
-        let end = line_end(t, at)
-        let id: u32 = 0
-        while at < end && t[at] >= '0' && t[at] <= '9' { id = id * 10 + (t[at] - '0').to_u32(); at += 1 }
-        if at + 3 < end { ids.push(id); spoken.push(t[at + 1] == '1'); titles.push(slice_str(t, Slice { from: at + 3, to: end })) }
-        at = end + 1
-    }
-    d.names = Names.build(titles, ids, spoken)
-}
-
 /// Reads and sets a note as it is printed; answers how many pages it has.
 pub fn Desk.set(mut d: Desk, id: u32, source: [u8]) -> u64 { d.show(id, source, NONE, false) }
 

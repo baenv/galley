@@ -1,0 +1,128 @@
+namespace galley
+
+/// An index as the app keeps it: each change is a segment of its own, and strikes the old version.
+priv struct Drawer { index: Index, segs: Vec<std.bytes.Bytes>, dead: Vec<std.bytes.Bytes>, news: std.bytes.Bytes }
+
+priv fn Drawer.new() -> Drawer { Drawer { index: Index.new(), segs: [], dead: [], news: std.bytes.Bytes.new() } }
+
+priv fn Drawer.strike(mut d: Drawer, id: u32) {
+    let (all, table) = laid(d.segs, d.dead)
+    if whereabouts(all.view_of(), lots_of(all.view_of(), table.view_of()), id) is .Some(w) {
+        let at = (w.1 >> 3).to_u64()
+        d.dead[w.0].set(at, d.dead[w.0].byte(at) | (1u32 << (w.1 & 7)).to_u8())
+    }
+}
+
+priv fn Drawer.drop(mut d: Drawer, id: u32) { d.strike(id); d.index.forget(id) }
+
+priv fn Drawer.put(mut d: Drawer, id: u32, file: str, source: [u8]) {
+    d.strike(id)
+    d.index.add(id, file, b"0123456789abcdef", source)
+    let _ = d.index.finish()
+    d.segs.push(std.mem.replace(mut d.index.made, std.bytes.Bytes.new()))
+    d.dead.push(std.bytes.Bytes.zeroed(1))
+    let (all, table) = laid(d.segs, d.dead)
+    d.news.clear()
+    d.index.learn(all.view_of(), table.view_of(), d.segs.len() - 1, mut d.news)
+}
+
+priv fn Drawer.search(d: Drawer, ask: str) -> Vec<Hit> { let (all, table) = laid(d.segs, d.dead); d.index.search(all.view_of(), table.view_of(), ask, 40) }
+priv fn Drawer.meant(d: Drawer, about: str, now: u32) -> Vec<Meant> { let (all, table) = laid(d.segs, d.dead); d.index.meant(all.view_of(), table.view_of(), about, now) }
+priv fn Drawer.related(d: Drawer, id: u32, linked: [u32]) -> Vec<Near> { let (all, table) = laid(d.segs, d.dead); d.index.related(all.view_of(), table.view_of(), id, linked) }
+
+/// What leads to a note, as the app finds it: 2 for a link, 1 for the title in the text.
+priv fn Drawer.back(mut d: Drawer, id: u32, texts: [(u32, str)]) -> Vec<(u32, u64)> {
+    let (all, table) = laid(d.segs, d.dead)
+    let may = d.index.leading(all.view_of(), table.view_of(), id, 200)
+    let out: Vec<(u32, u64)> = []
+    for t in texts { if may.contains(t.0) { let how = d.index.leads(std.bytes.of_str(t.1)); if how > 0 { out.push((t.0, how)) } } }
+    out
+}
+
+const FIVE: [(u32, str, str); 5] = [
+    (1, "Heat equation", "The heat equation $$u_t = k u_{xx}$$ describes diffusion in a rod. See [[Fourier series]]."),
+    (2, "Fourier series", "A periodic function is a sum of sines and cosines. Convergence is subtle."),
+    (3, "Convergence", "A series converges when its partial sums do. Uniform convergence keeps continuity."),
+    (4, "Bread", "Flour, water, salt and yeast. Knead, rest, bake. The oven needs heat."),
+    (5, "Diffusion", "Particles spread by random walks; the density obeys the heat equation in the limit of a long rod.")]
+
+test "search follows what is written again, renamed and taken out" {
+    let d = Drawer.new()
+    for n in FIVE { d.put(n.0, n.1, std.bytes.of_str(n.2)) }
+    assert d.search("heat equation")[0].id == 1 && d.search("knead")[0].title == "Bread"
+    d.put(1, "Rods", b"nothing")
+    d.drop(2)
+    assert [h.id for h in d.search("sines")].len() == 0
+    assert d.search("rods")[0].title == "Rods" && d.search("heat equation")[0].id == 5
+    d.put(6, "Untitled 3", b"# Entropy\n\nIt grows.")
+    assert d.search("grows")[0].title == "Entropy"
+}
+
+test "the part of a note that answers best" {
+    let c = snippet_of("yeast", std.bytes.of_str(FIVE[3].2))
+    assert c.marks.len() == 2 && c.snippet.contains("salt and yeast")
+}
+
+test "links are seen from the other side" {
+    let d = Drawer.new()
+    let texts: Vec<(u32, str)> = [(n.0, n.2.clone()) for n in FIVE]
+    for n in FIVE { d.put(n.0, n.1, std.bytes.of_str(n.2)) }
+    assert d.back(2, texts) == [(1u32, 2u64)]
+    assert d.back(1, texts) == [(5u32, 1u64)]
+    // A longer title takes the words of the shorter one.
+    d.put(6, "The heat equation in the limit", b"long")
+    assert d.back(1, texts).len() == 0
+    assert d.back(9, texts).len() == 0
+}
+
+test "notes about the same thing are related, and linked ones are left out" {
+    let d = Drawer.new()
+    d.put(1, "One", b"Eigenvalues of a symmetric matrix are real, and its eigenvectors are orthogonal.")
+    d.put(2, "Two", b"The matrix has real eigenvalues; choose orthogonal eigenvectors.")
+    d.put(3, "Three", b"Buy milk and call the plumber about the sink.")
+    d.put(4, "Four", b"The train leaves at noon and the plumber comes on Friday.")
+    assert [n.id for n in d.related(1, [])] == [2]
+    assert d.related(1, [2]).len() == 0
+}
+
+test "titles are told once, and one of a word that many notes use is not looked for" {
+    let d = Drawer.new()
+    d.put(1, "Heat", b"warm")
+    assert d.news.len() == 4 + 1 + 4 + 4 && d.news.byte(4) == 1
+    d.put(1, "Heat", b"warmer")
+    assert d.news.len() == 0
+    for i in 2..14u32 { d.put(i, "Paper ${i}", b"on heat") }
+    // Told anew when it became too common.
+    let n = d.index.called()
+    let hits: Vec<Named> = []
+    n.scan(b"heat and Paper 7", mut hits)
+    assert [h.id for h in hits] == [7]
+    assert n.find(b"heat") == .Some(1)
+}
+
+priv fn ids(m: Vec<Meant>) -> Vec<u32> { [x.id for x in m] }
+
+test "the notes a request is about" {
+    let s = Drawer.new()
+    s.put(1, "a", b"# The Heat Equation\n\nHeat spreads along a rod.")
+    s.put(2, "b", b"# Bread\n\nThe oven needs heat.")
+    s.put(3, "c", b"# Salt and Pepper\n\nGround fresh.")
+    assert ids(s.meant("heat", 3)) == [1, 2]
+    assert ids(s.meant("the heat equation", 3)) == [1]
+    assert ids(s.meant("Bread and the heat equation", 3)) == [2, 1]
+    assert ids(s.meant("salt and pepper", 1)) == [3]
+    assert ids(s.meant("this, Bread", 3)) == [3, 2]
+    assert ids(s.meant("this", 3)) == [3]
+    assert ids(s.meant("all", 3)).len() == 3
+    assert s.meant("zebra", 3).len() == 0
+}
+
+test "a note that only names a thing is not about it" {
+    let s = Drawer.new()
+    let long = "One day we went to the sea and it rained. "
+    for _ in 0..4 { long = "$long$long" }
+    s.put(1, "a", std.bytes.of_str("# Trip\n\n${long}The heat came back."))
+    assert ids(s.meant("heat", 1)) == [1]
+    s.put(2, "b", b"# Rod\n\nThe heat runs along it.")
+    assert ids(s.meant("heat", 1)) == [2]
+}

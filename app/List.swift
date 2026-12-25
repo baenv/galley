@@ -11,9 +11,21 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         var id: UInt32? { switch self { case .note(let i, _, _, _): return i; case .hit(let h): return h.id; case .near(let n, _, _): return n.id; default: return nil } }
     }
 
+    /// Rows that are made when they are asked for.
+    struct Rows: RandomAccessCollection {
+        let startIndex = 0, endIndex: Int
+        private let make: (Int) -> Row
+        init(_ count: Int, _ make: @escaping (Int) -> Row) { (endIndex, self.make) = (count, make) }
+        subscript(i: Int) -> Row { make(i) }
+    }
+
     var onPick: ((UInt32) -> Void)?
     var menuFor: ((UInt32) -> NSMenu?)?
-    private(set) var rows: [Row] = []
+    private(set) var rows = Rows(0) { _ in .say("") }
+    /// Which row the chosen note has.
+    private var spot: Int?
+    /// All rows are of one kind but the first, so that they need not be looked at to know how tall they are.
+    private var plain = false
     private let table = Inner()
     private var chosen: UInt32?
     private var quiet = false
@@ -48,19 +60,28 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func show(_ r: [Row], chosen c: UInt32?) {
-        rows = r
-        chosen = c
+    func show(_ r: [Row], chosen c: UInt32?) { put(Rows(r.count) { r[$0] }, c, c == nil ? nil : r.firstIndex { $0.id == c }, false) }
+    /// A long list of notes, with the chosen one at a row that is known.
+    func show(_ r: Rows, chosen c: UInt32?, at: Int?) { put(r, c, at, true) }
+
+    private func put(_ r: Rows, _ c: UInt32?, _ at: Int?, _ long: Bool) {
+        // With as many rows as before, all as tall as before, only those in sight are made anew.
+        let same = long && plain && r.count == rows.count
+        (rows, chosen, spot, plain) = (r, c, at, long)
         quiet = true
         let see = contentView.bounds.origin
-        table.reloadData()
+        if same {
+            var made = IndexSet()
+            table.enumerateAvailableRowViews { _, i in if i >= 0 { made.insert(i) } }
+            table.reloadData(forRowIndexes: made, columnIndexes: [0])
+        } else { table.reloadData() }
         contentView.scroll(to: CGPoint(x: 0, y: min(see.y, max(0, table.frame.height - contentView.bounds.height))))
         reflectScrolledClipView(contentView)
-        if keeps, let i = rows.firstIndex(where: { $0.id == c && c != nil }) { table.selectRowIndexes([i], byExtendingSelection: false) } else { table.deselectAll(nil) }
+        if keeps, let i = spot { table.selectRowIndexes([i], byExtendingSelection: false) } else { table.deselectAll(nil) }
         quiet = false
     }
 
-    func seeChosen() { if let i = rows.firstIndex(where: { $0.id == chosen && chosen != nil }) { table.scrollRowToVisible(i) } }
+    func seeChosen() { if let i = spot { table.scrollRowToVisible(i) } }
     func focus() { window?.makeFirstResponder(table) }
     var height: CGFloat { rows.reduce(0) { $0 + tall($1) } }
 
@@ -75,7 +96,7 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func numberOfRows(in t: NSTableView) -> Int { rows.count }
-    func tableView(_ t: NSTableView, heightOfRow i: Int) -> CGFloat { tall(rows[i]) }
+    func tableView(_ t: NSTableView, heightOfRow i: Int) -> CGFloat { plain ? (i == 0 ? 34 : 30) : tall(rows[i]) }
     func tableView(_ t: NSTableView, shouldSelectRow i: Int) -> Bool { rows[i].id != nil && (keeps || t.window?.currentEvent?.type != .leftMouseDown) }
     func tableView(_ t: NSTableView, rowViewForRow i: Int) -> NSTableRowView? { Bare() }
     func tableView(_ t: NSTableView, viewFor c: NSTableColumn?, row i: Int) -> NSView? { Cell(rows[i], chosen: keeps && rows[i].id == chosen && chosen != nil) }

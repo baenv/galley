@@ -15,7 +15,26 @@ test "titles are found at word edges, longest first" {
     assert named("Fourierism") == ""
     assert named("Two heat equations, one CAFÉ.") == "2(heat equation)4(CAFÉ)"
     assert named("solve the heat equation") == "3(the heat)"
+    assert named("fourier \n series") == "0(fourier \n series)"
+    assert named("fourier, series and Fourier serie") == "1(fourier)1(Fourier)"
+    assert named("The heat equation") == "3(The heat)"
     let n = Names.build(["On Light"], [7], [false])
     assert n.find(b"on  light").unwrap_or(0) == 7
     assert n.find(b"on lights").is_none()
+}
+
+test "titles with signs in them, and more titles than fit any small table" {
+    let titles: Vec<str> = ["C++", "f(x) = 1", "Đường cong"]
+    let ids: Vec<u32> = [1, 2, 3]
+    for i in 0..5000u32 { titles.push("Paper ${i} on light"); ids.push(i + 10) }
+    let spoken: Vec<bool> = [true for _ in 0..titles.len()]
+    let n = Names.build(titles, ids, spoken)
+    let hits: Vec<Named> = []
+    n.scan(b"Of C++, f(x) = 1 and paper 4321  on lights, not C+ or Paper 4321 on", mut hits)
+    assert [h.id for h in hits] == [1, 2, 4331]
+    n.scan(std.bytes.of_str("một ĐƯỜNG CONG, C++++"), mut hits)
+    assert [h.id for h in hits] == [3, 1]
+    assert n.find(b"paper 77 ON light").unwrap_or(0) == 87
+    n.scan(std.bytes.of_str("+ ".repeat(3000)), mut hits)
+    assert hits.len() == 0
 }

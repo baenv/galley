@@ -42,7 +42,7 @@ test "a desk sets a note and tells about it" {
     provide { std.sys.Host } {
         let d = test_desk()?
         assert !d.load(0, b"nonsense")
-        d.know("7\t1\tFourier Series\n9\t0\tUses\n")
+        d.names = Names.build(["Fourier Series", "Uses"], [7, 9], [true, false])
         let s = "# Heat\n\n## Uses\n\nSee Fourier series, [[Uses]] and [[Lost]].\n\n![](a.png)\n\n$$$$\\frac{$$$$\n"
         d.image("a.png", 100.0, 50.0)
         assert d.set(3, std.bytes.of_str(s)) == 1
@@ -64,7 +64,7 @@ test "a desk sets a note and tells about it" {
 test "found links before written ones keep their places" {
     provide { std.sys.Host } {
         let d = test_desk()?
-        d.know("7\t1\tFourier Series\n9\t1\tHeat Equation\n")
+        d.names = Names.build(["Fourier Series", "Heat Equation"], [7, 9], [true, true])
         let _ = d.set(3, b"The heat equation met [[Lost]] before Fourier series and https://a.org did.\n\n| a | b |\n|---|---|\n| [[Gone]] | Fourier series |\n")
         let f = d.facts()
         let got = std.bytes.Bytes.new()
