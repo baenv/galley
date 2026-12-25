@@ -70,6 +70,11 @@ let a = Mac("a"), b = Mac("b")
 a.put("Plan.md", "one\n\ntwo\n\nthree\n"); a.put("Ghi chú.md", "Tiếng Việt\n"); a.put("Keys.md", "token \(gh)\n"); a.put("images/p.png", "x"); a.put("other.pdf", "no")
 check(a.link("/nowhere/at-all.git") != nil && !a.backup.status.linked, "a repository that is not there is refused")
 check(a.link("https://me:pw@github.com/me/x.git")?.contains("password") == true, "an address with a password in it is refused")
+var ended: String??
+a.backup.link(far) { ended = .some($0) }
+a.backup.halt()
+wait { ended != nil }
+check(ended! != nil && !a.backup.status.linked && git("--git-dir=\(far)", "for-each-ref").isEmpty, "the first backup can be stopped, and nothing went", ended!)
 check(a.link(far) == nil, "the first backup")
 check(list() == ["Ghi chú.md", "Plan.md", "images/p.png"], "notes and pictures go, a note with a secret and other files stay", list())
 check(a.backup.status.held.keys.sorted() == ["Keys.md"], "and it is told which", a.backup.status)

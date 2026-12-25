@@ -50,7 +50,7 @@ final class Compare: Pane {
         let old = a.components(separatedBy: "\n"), new = b.components(separatedBy: "\n")
         var gone: Set<Int> = [], come: Set<Int> = []
         // Beyond this, only what is the same at both ends is told apart.
-        if old.count + new.count < 6000 {
+        if old.count + new.count < 3000 {
             for c in new.difference(from: old) { switch c { case .remove(let i, _, _): gone.insert(i); case .insert(let i, _, _): come.insert(i) } }
         } else {
             var head = 0, tail = 0

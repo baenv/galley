@@ -52,6 +52,7 @@ extension App {
             self?.save()
             backup.link(address, then: then)
         }
+        pane.onStop = { backup.halt() }
         pane.onEnd = { [weak self, weak sheet] done in
             guard let self, let sheet else { return }
             window.endSheet(sheet)
@@ -89,8 +90,8 @@ extension App {
         strip.ask(.secret, "\(Secrets.hint(words)) looks like a secret\(open.count > 1 ? ", and \(open.count - 1) more" : ""). \(why)", [
             ("keep it in keychain", { [weak self] in
                 guard let self else { return }
-                let r = editor.text.range(of: words)
-                if r.location != NSNotFound { putAway(r, f.name) } else { lookForSecrets() }
+                // Where it was found, and not where the same letters are part of something else.
+                if let r = Secrets.find(editor.string).map(\.range).first(where: { self.editor.text.substring(with: $0) == words }) { putAway(r, f.name) } else { lookForSecrets() }
             }),
             ("not a secret", { [weak self] in
                 guard let self else { return }
@@ -113,23 +114,31 @@ extension App {
     func putAway(_ r: NSRange, _ kind: String) {
         let words = editor.text.substring(with: r)
         guard !words.allSatisfy(\.isWhitespace), !words.contains("{{secret:") else { return }
-        let name = Secrets.name(kind, in: title(of: words))
+        let name = Secrets.name(kind, in: Secrets.lends(facts.title, to: words) ? facts.title : "")
         if let why = safe.keep(name, words) { strip.say("The Keychain did not take it, so the note is as it was: \(why)"); return }
         guard safe.read(name) == words else { strip.say("The Keychain did not give it back, so the note is as it was."); return }
         let places = Secrets.places(of: words, chosen: r, in: editor.string)
         editor.steady { for at in places.reversed() { editor.put(Secrets.mark(name), in: at, name: "Hide Secret") } }
+        // Another secret of this note may be named after the title, with these letters in it.
+        for other in Secrets.names(in: editor.string) where other != name && !Secrets.lends(other, to: words) {
+            guard let it = safe.read(other) else { continue }
+            let new = Secrets.name("secret")
+            guard safe.keep(new, it) == nil, safe.read(new) == it else { continue }
+            editor.steady { while case let r = editor.text.range(of: Secrets.mark(other)), r.location != NSNotFound { editor.put(Secrets.mark(new), in: r, name: "Hide Secret") } }
+        }
         // The name of the file is made of the title, and the secret may have stood there.
         nameAfterTitle()
         // A name that does not come from the title is only rid of the secret.
+        var old: String?
         if let id = now, let was = store.notes[id]?.name, fileName() == nil {
             let holes = Secrets.places(of: Store.clean(words), chosen: NSRange(location: 0, length: 0), in: was).filter { $0.length > 0 }
             let new = holes.reversed().reduce(was) { ($0 as NSString).replacingCharacters(in: $1, with: name) }
-            if new != was { dirty = true; save(name: new) }
+            if new != was { old = was; dirty = true; save(name: new) }
         }
         // And when it did not, the note is still written now, and not only once the typing pauses.
         save()
         guard let id = now else { return }
-        strip.say("It is in the Keychain of this Mac now. The note only holds its name\(places.count > 1 ? ", in \(places.count) places" : ""). Press the name to copy or see it.", ("undo", { [weak self] in self?.bringOut(name, words, id) }), about: .page)
+        strip.say("It is in the Keychain of this Mac now. The note only holds its name\(places.count > 1 ? ", in \(places.count) places" : ""). Press the name to copy or see it.", ("undo", { [weak self, old] in self?.bringOut(name, words, id, old) }), about: .page)
         guard let file = store.url(id)?.lastPathComponent else { return }
         backup?.knew(words, in: file) { [weak self] yes in
             if yes { self?.strip.say("An earlier version of this note, with the secret in it, is in the backup already and stays in its history. Change that password or key where it is used.") }
@@ -137,21 +146,18 @@ extension App {
         lookForSecrets()
     }
 
-    /// What the name of a secret may say about where it is from: the title, unless the secret stands in it.
-    private func title(of words: String) -> String { facts.title.isEmpty ? "" : Secrets.places(of: words, chosen: NSRange(location: 0, length: 0), in: facts.title).contains { $0.length > 0 } ? "" : facts.title }
-
     /// Puts the letters back where their name stands. They stay in the Keychain as well, where nobody has to look for them.
-    private func bringOut(_ name: String, _ words: String, _ id: UInt32) {
+    private func bringOut(_ name: String, _ words: String, _ id: UInt32, _ old: String?) {
         guard now == id, editor.isEditable else { return }
         left.insert(words)
         editor.steady {
             while true {
                 let r = editor.text.range(of: Secrets.mark(name))
-                guard r.location != NSNotFound else { return }
+                guard r.location != NSNotFound else { break }
                 editor.put(words, in: r, name: "Show Secret")
             }
         }
-        save()
+        if let old, store.notes[id]?.name.contains(name) ?? false { dirty = true; save(name: old) } else { save() }
         lookForSecrets()
     }
 

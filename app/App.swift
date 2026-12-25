@@ -44,10 +44,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var turn: [UInt32: Int] = [:]
     /// Requests that are with Claude, by the folder of copies each works in.
     var running: [URL: Claude] = [:]
+    /// Notes whose files went away while they were open, until somebody said what is to become of their words.
+    private var lost: [(title: String, words: String)] = []
     /// Tells that a note could not be saved as the app quits, and answers whether to stay.
     var stays: (String) -> Bool = { why in
         let q = NSAlert()
-        q.messageText = "This note could not be saved"
+        q.messageText = "Not every word is saved"
         q.informativeText = why
         q.addButton(withTitle: "Go Back"); q.addButton(withTitle: "Quit Without Saving")
         return q.runModal() == .alertFirstButtonReturn
@@ -336,6 +338,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             }
             if let id = now, gone.contains(id) {
                 if dirty { now = store.add(); seen = nil; save(name: title()) }
+                // A save is on its way and makes the file anew. It only has to have its name again.
+                else if loaded, saving[id, default: 0] > 0 { dirty = true; save(name: title()) }
                 else { lose(); listed() }
             }
         }
@@ -343,13 +347,17 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     /// The open note's file is gone, and nobody asked for that here. Its words are offered back.
     private func lose() {
-        let words = editor.string, title = title().isEmpty ? "This note" : title()
+        // Until its text is there, the page still holds the note before it.
+        let words = loaded ? editor.string : "", title = title().isEmpty ? "This note" : title()
         shut()
         guard !words.allSatisfy(\.isWhitespace) else { return }
-        strip.ask(.lost, "\(title) was removed from the folder. Its words are still here.", [("save it again", { [weak self] in
+        lost.append((title, words))
+        let all = lost, one = all.count == 1
+        strip.ask(.lost, one ? "\(title) was removed from the folder. Its words are still here." : "\(all.count) notes were removed from the folder: \(all.suffix(3).map(\.title).joined(separator: ", ")). Their words are still here.", [(one ? "save it again" : "save all \(all.count) again", { [weak self] in
             guard let self else { return }
-            create(words, title) { [weak self] in self?.open($0) }
-        }), ("let it go", {})])
+            lost = []
+            for (k, n) in all.enumerated() { create(n.words, n.title) { [weak self] in if k == all.count - 1 { self?.open($0) } } }
+        }), (one ? "let it go" : "let them go", { [weak self] in self?.lost = [] })])
     }
 
     // MARK: The list
@@ -497,6 +505,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     /// Before another note is shown: this one is saved, and its file takes the name of its title.
     private func leave() {
+        endCompare()
         saver?.invalidate(); pauser?.invalidate(); asking?.cancel()
         ideas = []; asked = []
         strip.offer(nil, 0, 0, nil)
@@ -660,7 +669,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// How many words there are, or what is wrong with the first formula that is.
     private var tally: (words: String, wrong: Bool) = ("", false)
     private func count() {
-        let f = facts, empty = now == nil || !loaded || f.words == 0 && f.images.isEmpty
+        let f = facts, empty = now == nil || !loaded || editor.text.rangeOfCharacter(from: .whitespacesAndNewlines.inverted).location == NSNotFound
         tally = f.troubles.first.map { ("check the math: \($0.text)", true) } ?? (now == nil ? "" : "\(f.words) \(f.words == 1 ? "word" : "words")", false)
         // An empty page has nothing to format and nothing to save.
         for b in [format, pdfs, texs] { if b?.isEnabled == empty { b?.isEnabled = !empty } }
@@ -864,7 +873,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     @objc func toggleTyping(_ s: Any?) { types.toggle(); showTyping() }
     @objc func toggleIdeas(_ s: Any?) { suggests.toggle(); if !suggests { asking?.cancel(); ideas = []; offer() } }
     private func showTyping() { auto.on = types; middle.needsLayout = true }
-    @objc func useIdea(_ s: Any?) { strip.onUse?() }
+    @objc func useIdea(_ s: Any?) { if strip.offers { strip.onUse?() } }
     @objc func larger(_ s: Any?) { paper.zoom *= 1.15 }
     @objc func smaller(_ s: Any?) { paper.zoom /= 1.15 }
     @objc func fits(_ s: Any?) { paper.zoom = 1 }
@@ -948,7 +957,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         case #selector(toggleTyping(_:)): i.state = types ? .on : .off
         case #selector(toggleIdeas(_:)): i.state = suggests && Writer.off == nil ? .on : .off; return Writer.off == nil
         case #selector(toggleClaude(_:)): i.state = mayClaude ? .on : .off; return hasClaude
-        case #selector(useIdea(_:)): return !ideas.isEmpty
+        case #selector(useIdea(_:)): return !ideas.isEmpty && strip.offers
         case #selector(savePDF(_:)), #selector(saveTeX(_:)), #selector(formatNote(_:)): return format.isEnabled
         case #selector(finder(_:)), #selector(trash(_:)): return i.tag > 0 || now != nil
         case #selector(backUp(_:)): return backup?.status.linked == true
@@ -992,7 +1001,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     func applicationShouldTerminate(_ a: NSApplication) -> NSApplication.TerminateReply {
         let name = fileName()
-        if let why = flush(name: name), stays(why) {
+        let gone = lost.isEmpty ? nil : "\(lost.map(\.title).joined(separator: ", ")) \(lost.count == 1 ? "was" : "were") removed from the folder, and the words are only here."
+        if let why = flush(name: name) ?? gone, stays(why) {
             // Closing the window is one way to quit, and there has to be one to go back to.
             if shown { window.makeKeyAndOrderFront(nil) }
             return .terminateCancel

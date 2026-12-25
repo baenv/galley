@@ -32,6 +32,10 @@ final class Backup {
     private var here = Status()
     private var checked: Date?
 
+    /// The first backup can be stopped from the main thread while git is at work on the queue.
+    private let latch = NSLock()
+    private var linking = false, halted = false, live: Process?
+
     static let most = 95 << 20
 
     init(folder: URL, home: URL, before: URL? = nil, take: @escaping ([Store.Change]) -> Bool) {
@@ -76,6 +80,7 @@ final class Backup {
 
     /// Takes a repository to push to, and pushes. Answers why not, if not.
     func link(_ address: String, then: @escaping (String?) -> Void) {
+        latch.lock(); linking = true; halted = false; latch.unlock()
         let a = address.trimmingCharacters(in: .whitespacesAndNewlines)
         work.async {
             let was = self.address()
@@ -92,12 +97,26 @@ final class Backup {
                 self.here.problem = nil
             } catch {
                 why = error.localizedDescription
+                self.latch.lock()
+                if self.halted { why = "Stopped. This repository is not used." }
+                // What was there before is put back, and that is not to be stopped.
+                self.linking = false
+                self.latch.unlock()
                 _ = try? self.git(["remote", "remove", "origin"])
                 if let was { _ = try? self.git(["remote", "add", "origin", was]) }
             }
+            self.latch.lock(); self.linking = false; self.latch.unlock()
             self.tell()
             DispatchQueue.main.async { then(why) }
         }
+    }
+
+    /// Stops the first backup. What `link` answers tells whether that was in time.
+    func halt() {
+        latch.lock(); defer { latch.unlock() }
+        guard linking else { return }
+        halted = true
+        live?.terminate()
     }
 
     /// As the app quits: commits, and leaves the push to go on by itself.
@@ -399,7 +418,13 @@ final class Backup {
         let p = process(args, env: env), out = Pipe(), err = Pipe(), into = Pipe()
         p.standardOutput = out; p.standardError = err
         p.standardInput = input == nil ? FileHandle.nullDevice : into
-        do { try p.run() } catch { throw Failed(why: "git could not be started: \(error.localizedDescription)") }
+        do {
+            latch.lock(); defer { latch.unlock() }
+            if linking && halted { throw Failed(why: "Stopped.") }
+            do { try p.run() } catch { throw Failed(why: "git could not be started: \(error.localizedDescription)") }
+            live = p
+        }
+        defer { latch.lock(); live = nil; latch.unlock() }
         let end = DispatchWorkItem { if p.isRunning { p.terminate() } }
         DispatchQueue.global().asyncAfter(deadline: .now() + limit, execute: end)
         let both = DispatchGroup()

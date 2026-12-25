@@ -151,7 +151,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         let marked = hasMarkedText() ? markedRange() : NSRange()
         lay(&glows, r.length == 0 ? [] : desk.patches(byte(r.location), byte(NSMaxRange(r))).map { paper.onTable($0.page, $0.box) }, on ? Ink.deep.withAlphaComponent(0.6) : Ink.line, -1)
         lay(&lines_, marked.length == 0 ? [] : desk.patches(byte(marked.location), byte(NSMaxRange(marked))).map { let b = paper.onTable($0.page, $0.box); return CGRect(x: b.minX, y: b.maxY - 2, width: b.width, height: 1) }, Ink.dim, 5)
-        lay(&flags, flagged.flatMap { patches(text.range(of: $0)) }, Ink.accent.withAlphaComponent(0.42), -1)
+        lay(&flags, flagged.flatMap { patches(Secrets.place(of: $0, in: text)) }, Ink.accent.withAlphaComponent(0.42), -1)
         lay(&finds, sought.map { patches(text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive])) } ?? [], Ink.edge, -1)
         CATransaction.commit()
         hint.isHidden = !string.isEmpty

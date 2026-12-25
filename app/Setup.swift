@@ -6,13 +6,15 @@ final class Setup: Pane, NSTextFieldDelegate {
     /// Tries an address, and answers why it does not work.
     var onLink: ((String, @escaping (String?) -> Void) -> Void)?
     var onEnd: ((_ done: Bool) -> Void)?
+    /// Stops the first backup while it is under way.
+    var onStop: (() -> Void)?
     static let size = NSSize(width: 560, height: 408)
 
     private let box = NSTextField()
     private let says = Label("", Ink.dim, Face.plain(12))
     private lazy var site = Press("open github", nil, .boxed, tip: "Opens the page for a new repository in your browser") { NSWorkspace.shared.open(URL(string: "https://github.com/new")!) }
     private lazy var go = Press("back up", nil, .main) { [weak self] in self?.send() }
-    private lazy var no = Press("cancel", nil, .boxed) { [weak self] in self?.onEnd?(false) }
+    private lazy var no = Press("cancel", nil, .boxed) { [weak self] in self?.cancel() }
     private var busy = false
 
     init() {
@@ -70,6 +72,14 @@ final class Setup: Pane, NSTextFieldDelegate {
     }
     private func say(_ s: String, bad: Bool) { says.stringValue = s; says.toolTip = s; says.textColor = bad ? Ink.red : Ink.dim }
 
+    /// While notes are on their way this stops them, and the sheet stays to say how that ended.
+    private func cancel() {
+        guard busy else { onEnd?(false); return }
+        no.isEnabled = false
+        say("Stopping.", bad: false)
+        onStop?()
+    }
+
     private func send() {
         guard Setup.wrong(address) == nil, !busy else { return }
         busy = true
@@ -78,6 +88,7 @@ final class Setup: Pane, NSTextFieldDelegate {
         onLink?(address) { [weak self] why in
             guard let self else { return }
             busy = false
+            no.isEnabled = true
             box.isEditable = true
             guard let why else { onEnd?(true); return }
             go.isEnabled = true
@@ -86,7 +97,7 @@ final class Setup: Pane, NSTextFieldDelegate {
     }
 
     func control(_ c: NSControl, textView: NSTextView, doCommandBy s: Selector) -> Bool {
-        if s == #selector(cancelOperation(_:)) { onEnd?(false); return true }
+        if s == #selector(cancelOperation(_:)) { cancel(); return true }
         if s == #selector(insertNewline(_:)) { send(); return true }
         return false
     }

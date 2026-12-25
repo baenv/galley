@@ -89,9 +89,19 @@ enum Secrets {
     /// have the same already, so that alone will not do. Letters only, as a name with digits after "password" would
     /// look like a password.
     static func name(_ kind: String, in title: String = "") -> String {
-        let plain = title.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).replacingOccurrences(of: "\u{111}", with: "d")
+        let plain = plain(title)
         let words = plain.split(whereSeparator: \.isWhitespace).filter { !$0.contains(where: \.isNumber) }.map { $0.filter { $0.isASCII && $0.isLetter }.lowercased() }.filter { $0.count > 1 && $0.count < 16 && $0 != kind }
         return (words.prefix(2) + [kind, String((0..<4).map { _ in "bcdfghjkmnpqrstvwxz".randomElement()! })]).joined(separator: "-")
+    }
+
+    private static func plain(_ s: String) -> String { s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: nil).replacingOccurrences(of: "\u{111}", with: "d") }
+
+    /// Whether a title may lend its words to the name of a secret: not when the letters of the secret are in it,
+    /// however they are written, nor when it holds another one.
+    static func lends(_ title: String, to secret: String) -> Bool {
+        func letters(_ s: String) -> String { String(plain(s).filter { $0.isASCII && $0.isLetter }) }
+        let w = letters(secret)
+        return (w.isEmpty || !letters(title).contains(w)) && !named(title)
     }
 
     private static func print(_ w: String) -> String { SHA256.hash(data: Data(w.utf8)).map { String(format: "%02x", $0) }.joined() }
@@ -109,6 +119,22 @@ enum Secrets {
         let word = try! NSRegularExpression(pattern: "(?<![\\p{L}\\p{N}])" + NSRegularExpression.escapedPattern(for: w) + "(?![\\p{L}\\p{N}])")
         let more = word.matches(in: s, range: all).map(\.range).filter { r in !(marks + [chosen]).contains { NSIntersectionRange($0, r).length > 0 } }
         return (more + [chosen]).sorted { $0.location < $1.location }
+    }
+
+    /// The secrets a text names.
+    static func names(in s: String) -> Set<String> {
+        Set(try! NSRegularExpression(pattern: #"\{\{secret:([a-z0-9-]+)\}\}"#).matches(in: s, range: NSRange(location: 0, length: (s as NSString).length)).map { (s as NSString).substring(with: $0.range(at: 1)) })
+    }
+
+    /// The first place where the letters are a word of their own, and not a part of a longer one.
+    static func place(of w: String, in t: NSString) -> NSRange {
+        func inside(_ i: Int) -> Bool { i >= 0 && i < t.length && UnicodeScalar(t.character(at: i)).map(CharacterSet.alphanumerics.contains) ?? false }
+        var from = 0
+        while true {
+            let r = t.range(of: w, options: .literal, range: NSRange(location: from, length: t.length - from))
+            if r.location == NSNotFound || !inside(r.location - 1) && !inside(NSMaxRange(r)) { return r }
+            from = r.location + 1
+        }
     }
 
     /// How a secret is told apart on the screen without being shown.

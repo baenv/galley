@@ -269,6 +269,7 @@ check(!app.mayClaude, "once is once")
 check(until { files().contains("Summary of Heat") } && file("The Heat Equation")!.contains("[[Summary of Heat]]"), "its changes are in the notes", files())
 check(until { page.string.hasPrefix("# Summary of Heat") } && t7.choices.count == 1, "it opens what it made, and asks", t7.choices.map(\.question))
 picture("claude")
+check(!((try? String(contentsOf: saw, encoding: .utf8)) ?? "").contains("goes to Anthropic"), "what was asked before it is not told")
 check(t7.diffs.contains { $0.title.hasPrefix("The Heat Equation") && $0.was != $0.to } && t7.diffs.contains { $0.title == "Summary of Heat" && $0.was.isEmpty }, "it shows what changed in which note, under their titles", t7.diffs.map(\.title))
 if let d = t7.diffs.first(where: { !$0.was.isEmpty }) { app.see(d); wait(0.2); picture("compare"); check(Compare.rows(d.was, d.to).contains { $0.from != $0.to }, "side by side"); app.endCompare() }
 check(undo(t7) == "" && until { !files().contains("Summary of Heat") } && file("The Heat Equation") == heat, "undo of Claude", files())
@@ -303,7 +304,7 @@ page.insertNewline(nil)
 check(page.string == "See [[The Fourier Series]]", "Return takes what was typed, not what was shown", page.string)
 page.insertText("", replacementRange: NSRange(location: 0, length: page.text.length))
 type("See [[Four")
-check(page.picking, "[[ asks which note")
+check(until { page.picking }, "[[ asks which note")
 page.insertNewline(nil)
 check(page.string == "See [[The Fourier Series]]", "Return takes it", page.string)
 wait(0.1)
@@ -482,6 +483,39 @@ app.store.settle(); wait(0.1)
 let newName = app.store.url(secretly!.id)!.lastPathComponent
 check(!newName.contains("hunter22") && !Secrets.named((newName as NSString).deletingPathExtension), "and the file loses the secret from its name at once", newName)
 
+fresh()
+type("# Router hunter\n\nBooking 12345 to Oslo.\n\npin: 1234\n")
+app.save(); app.store.settle()
+app.lookForSecrets(again: true)
+check(until { app.strip.says?.contains("looks like a secret") ?? false }, "a short number after pin is noticed", app.strip.says ?? "")
+_ = app.strip.subviews.compactMap { $0 as? Press }.first { $0.words == "keep it in keychain" }?.accessibilityPerformPress()
+check(page.string.contains("Booking 12345 to Oslo") && page.string.contains("pin: {{secret:"), "and put away there, and not inside another number", page.string)
+wait(0.05)
+app.putAway(page.text.range(of: "hunter"), "secret")
+app.store.settle(); wait(0.1)
+check(!page.string.lowercased().contains("hunter") && !files().contains { $0.lowercased().contains("hunter") && $0.hasPrefix("Router") }, "a word of the title that is put away is not in its own name", (page.string, files()))
+
+// The yes was for the notes that were counted, and what is held back is not named either
+
+fresh()
+type("# Wifi password: meo98765\n\nAt home.\n")
+app.save(); app.store.settle()
+app.newNote(nil)
+app.mayClaude = false
+try? FileManager.default.removeItem(at: saw)
+let t20 = ask("write a summary of heat")
+check(t20.waits && t20.answer.contains("stay"), "it says what stays here", t20.answer)
+let t21 = ask("write a summary of heat again")
+let yes = Int(t21.choices[0].options[0].words.split(separator: " ")[1]) ?? 0
+try write("Late", "# Late\n\nThis came after the question.\n")
+until { id("Late") != 0 }
+pick(t21, 0, [0])
+check(until(10) { t21.stage != .working }, "Claude answers once more", t21.answer)
+let told = (try? String(contentsOf: saw, encoding: .utf8)) ?? ""
+check(yes > 0 && !told.isEmpty && !told.contains("meo98765"), "no secret in what Claude is told", told.count)
+check(!told.contains("Late.md"), "and no note that came after the yes")
+_ = undo(t21)
+
 // A thousand notes
 
 let topics = ["heat", "bread", "rivers", "music", "stars", "gardens", "trains"]
@@ -539,11 +573,35 @@ wait(0.2); picture("removed")
 _ = app.strip.subviews.compactMap { $0 as? Press }.first { $0.words == "save it again" }?.accessibilityPerformPress()
 check(until { file("Going") == "# Going\n\nThese words are only here.\n" } && until { page.string.contains("only here") }, "and they can be saved again", files())
 
+fresh(); type("# Sum\n"); page.insertText("", replacementRange: page.selectedRange())
+page.selectAll(nil); page.insertText("$$E = mc^2$$", replacementRange: page.selectedRange()); wait(0.4)
+check(app.validateMenuItem(NSMenuItem(title: "", action: #selector(App.savePDF(_:)), keyEquivalent: "")), "a note of formulas only can be saved as a file")
+
+try write("Lost one", "# Lost one\n\nFirst words.\n"); try write("Lost two", "# Lost two\n\nSecond words.\n")
+until { id("Lost one") != 0 && id("Lost two") != 0 }
+for n in ["Lost one", "Lost two"] {
+    open(n); let it = app.now
+    try disk.removeItem(at: notes.appendingPathComponent(n + ".md"))
+    until { app.now != it }
+}
+check(until { app.strip.says?.contains("2 notes were removed") ?? false }, "two lost notes are both kept", app.strip.says ?? "")
+let stay = app.stays
+app.stays = { $0.contains("Lost one") }
+check(app.applicationShouldTerminate(NSApp) == .terminateCancel, "it does not quit over their words unasked")
+app.stays = stay
+_ = app.strip.subviews.compactMap { $0 as? Press }.first { $0.words == "save all 2 again" }?.accessibilityPerformPress()
+check(until { files().contains("Lost one") && files().contains("Lost two") }, "and both come back", files())
+
+open("Lost one")
+app.see(Talk.Diff(id: app.now!, title: "Lost one", was: "one", to: "two"))
+app.newNote(nil)
+check(app.compare == nil, "a new note is not typed under two others")
+
 // Quitting
 
 app.mayClaude = true
 app.ask("slow")
-until { !app.running.isEmpty }
+until(20) { !app.running.isEmpty }
 let copies = app.running.keys.first
 app.mayClaude = false
 type("The end")

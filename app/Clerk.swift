@@ -387,8 +387,8 @@ extension App {
         store.count(keeps: App.hidden) { [weak self] sent, held in
             guard let self, t.stage == .working else { return }
             let one = now.flatMap { sent.contains($0) ? $0 : nil }
-            var ways: [(Talk.Option, () -> Void)] = [(.init(words: "send \(count(sent.count)), this once"), { [weak self] in self?.send(t) })]
-            if let one, sent.count > 1 { ways.append((.init(words: "only \(name(one))"), { [weak self] in self?.send(t, only: one) })) }
+            var ways: [(Talk.Option, () -> Void)] = [(.init(words: "send \(count(sent.count)), this once"), { [weak self] in self?.send(t, only: sent) })]
+            if let one, sent.count > 1 { ways.append((.init(words: "only \(name(one))"), { [weak self] in self?.send(t, only: [one]) })) }
             ways.append((.init(words: "don't send"), { [weak self] in self?.finish(t, "Nothing was sent.") }))
             ways.append((.init(words: "always, without asking", why: "You can take this back in the Galley menu"), { [weak self] in self?.mayClaude = true; self?.send(t) }))
             t.asks = true
@@ -404,8 +404,16 @@ extension App {
     /// Whether a note stays on this Mac, because of what looks like a secret in it.
     static func hidden(_ name: String, _ text: String) -> Bool { Secrets.named(name) || !Secrets.find(text).isEmpty }
 
-    /// `only` is the one note that may be sent, when it is not all of them.
-    private func send(_ t: Talk, only: UInt32? = nil) {
+    /// What Claude may hear of earlier requests: nothing that still waits for a yes, nothing that names a note that is
+    /// not sent, and nothing that seems to hold a secret.
+    private func earlier(_ t: Talk, _ copies: [UInt32: Store.Copy]) -> String {
+        let held = store.notes.values.filter { copies[$0.id] == nil && !$0.pending }.flatMap { [$0.name, name($0.id)] }.filter { !$0.isEmpty }
+        return chat.talks.filter { $0 !== t && !$0.answer.isEmpty && !$0.waits }.suffix(4).map { "They asked: \($0.words)\nThe answer: \($0.said)" }
+            .filter { s in !App.hidden(s, s) && !held.contains { s.contains($0) } }.joined(separator: "\n\n")
+    }
+
+    /// `only` are the notes that were said yes to, when that was not for all there are.
+    private func send(_ t: Talk, only: Set<UInt32>? = nil) {
         t.step = "copying the notes"
         chat.show(t)
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("galley-\(UUID().uuidString)", isDirectory: true)
@@ -415,8 +423,10 @@ extension App {
             let kept = store.notes.values.filter { !$0.pending }.count - (copies?.count ?? 0)
             if copies != nil, only == nil, mayClaude, kept > 0 { strip.say("\(kept) \(kept == 1 ? "note was" : "notes were") kept from Claude, because of what looks like a secret in \(kept == 1 ? "it" : "them").") }
             guard let copies else { t.answer = "The notes could not be copied."; t.stage = .failed; chat.show(t); return }
-            let before = chat.talks.filter { $0 !== t && !$0.answer.isEmpty }.suffix(4).map { "They asked: \($0.words)\nThe answer: \($0.said)" }.joined(separator: "\n\n")
-            let all = copies.sorted { $0.value.file < $1.value.file }.prefix(1500).map { "\($0.value.file) | \(self.name($0.key))\($0.key == self.now ? " | open now" : "")" }.joined(separator: "\n")
+            let before = only?.count == 1 && copies.count < store.notes.count ? "" : earlier(t, copies)
+            // The title on the page may be newer than the copy that was looked through.
+            func title(_ id: UInt32) -> String { let n = self.name(id); return App.hidden(n, n) ? "" : n }
+            let all = copies.sorted { $0.value.file < $1.value.file }.prefix(1500).map { "\($0.value.file) | \(title($0.key))\($0.key == self.now ? " | open now" : "")" }.joined(separator: "\n")
             let prompt = (before.isEmpty ? "" : "Before this:\n\(before)\n\n") + "The notes, as file | title:\n\(all)\n\nThe request: \(t.words)"
             var commands: [(String, String)] = []
             do {
