@@ -123,9 +123,6 @@ export function format(desk, s) {
   return s
 }
 
-/** Pixels drawn for each one of the page. A browser may say 1 on a sharp screen, and letters drawn for 1 are blurred there. */
-const dense = () => Math.max(2, devicePixelRatio)
-
 /** The page typed on: a canvas that stays put in a box that scrolls. */
 export class Paper {
   constructor(desk, glyphs, box) {
@@ -137,7 +134,7 @@ export class Paper {
   }
   show(n) { this.pages = Array.from({ length: n }, (_, i) => this.desk.page(i)); this.lay() }
   lay() {
-    const { clientWidth: w, clientHeight: h } = this.box, dots = dense(), across = Math.round(w * dots), tall = Math.round(h * dots)
+    const { clientWidth: w, clientHeight: h } = this.box, dots = devicePixelRatio, across = Math.round(w * dots), tall = Math.round(h * dots)
     this.scale = Math.min(1.6, (w - 48) / WIDE)
     this.left = Math.round((w - WIDE * this.scale) / 2)
     let y = ABOVE
@@ -171,7 +168,7 @@ export class Paper {
     return p
   }
   draw() {
-    const c = this.canvas.getContext('2d'), dots = dense(), k = this.scale, down = this.box.scrollTop, tall = this.box.clientHeight
+    const c = this.canvas.getContext('2d'), dots = devicePixelRatio, k = this.scale, down = this.box.scrollTop, tall = this.box.clientHeight
     c.setTransform(dots, 0, 0, dots, 0, 0)
     c.clearRect(0, 0, this.box.clientWidth, tall)
     c.fillStyle = '#6b1220'
