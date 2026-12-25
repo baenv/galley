@@ -3,7 +3,7 @@ import AppKit
 /// The colours of marrow, which Galley shares.
 enum Ink {
     static let ground = of(0x0A0A0A), wash = of(0x141312), field = of(0x171613), line = of(0x2A2A2A), edge = of(0x606060)
-    static let white = of(0xFFFFFF), body = of(0xE4E4E4), dim = of(0xA2A2A2), faint = of(0x808080)
+    static let white = of(0xFFFFFF), body = of(0xE4E4E4), dim = of(0xB0B0B0), faint = of(0x929292)
     static let accent = of(0xDC1F3A), red = of(0xFF4057), stamp = of(0xE8324C), coral = of(0xF54860), rose = of(0xFF9AA8), deep = of(0xA31429), shine = of(0xFAF1EC), stain = of(0x3A0B13)
     private static func of(_ n: Int) -> NSColor { NSColor(srgbRed: CGFloat(n >> 16) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1) }
 }
@@ -58,9 +58,6 @@ enum Icon: String {
     /// Accept
     case heart = "..###...###...#####.#####.#######################################.###########..###########...#########.....#######.......#####.........###...........#..................."
     /// A new note
-    case bone = ".........##..........####.........#####.......######......######......###.##......###.......#####.......#####........#####........#####.........####..........##........."
-
-    /// Start one
     case plus = "..................###..........###..........###..........###......###########..###########..###########......###..........###..........###..........###.................."
 
     /// To tick, and ticked

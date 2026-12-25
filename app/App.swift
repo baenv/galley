@@ -422,7 +422,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         let words = vanished == 0 ? "No notes yet. Markdown files put in the folder show here as well."
             : (vanished == 1 ? "The one note was" : "All \(vanished) notes were") + " removed from the folder" + (backup?.status.linked == true ? ". The backup still has \(vanished == 1 ? "it" : "them")." : ". Look in the Trash of this Mac for \(vanished == 1 ? "it" : "them").")
         let trash = List.Row.act("open the trash", .skull) { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")) }
-        return [.say(words)] + (vanished > 0 ? [trash] : []) + [.act("new note", .bone) { [weak self] in self?.newNote(nil) }, .act("show the folder", .dish) { [weak self] in self?.folder(nil) }]
+        return [.say(words)] + (vanished > 0 ? [trash] : []) + [.act("new note", .plus) { [weak self] in self?.newNote(nil) }, .act("show the folder", .dish) { [weak self] in self?.folder(nil) }]
     }
 
     private static func ago(_ d: Date) -> String {
@@ -445,7 +445,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         // Two notes with one title are told apart here as in the list.
         let named = h.map { h in var h = h; h.title = name(h.id); return h }
         list.show([.head("found", h.count)] + (h.isEmpty ? [.say("No note mentions \"\(words)\"."),
-            .act("create \"\(words)\"", .bone) { [weak self] in self?.start("# \(words)\n\n") },
+            .act("create \"\(words)\"", .plus) { [weak self] in self?.start("# \(words)\n\n") },
             .act("ask about \"\(words)\"", .voice) { [weak self] in self?.search.clear(); self?.ask(words) }] : named.map { .hit($0) }), chosen: marked)
     }
 

@@ -817,7 +817,7 @@ final class Picks: NSView {
         for i in rows.indices {
             let y = 6 + CGFloat(i) * Picks.tall, new = fresh && i == rows.count - 1
             if i == at { Ink.line.setFill(); CGRect(x: 1, y: y, width: bounds.width - 2, height: Picks.tall).fill() }
-            (new ? Icon.bone : .chain).draw(in: CGRect(x: 12, y: y + 7, width: 13, height: 13), i == at ? .wet : .dry)
+            (new ? Icon.plus : .chain).draw(in: CGRect(x: 12, y: y + 7, width: 13, height: 13), i == at ? .wet : .dry)
             let t = NSMutableAttributedString(attributedString: words(i).name(i == at ? Ink.white : Ink.dim, Face.plain(13)))
             let hit = new ? NSRange(location: NSNotFound, length: 0) : (rows[i] as NSString).range(of: part, options: [.caseInsensitive, .diacriticInsensitive])
             if hit.location != NSNotFound { t.addAttribute(.foregroundColor, value: Ink.coral, range: hit) }

@@ -189,7 +189,7 @@ private final class TalkView: NSView {
     private func more() {
         if !talk.answer.isEmpty { text(talk.answer, talk.stage == .failed ? Ink.rose : Ink.body, Face.plain(13)) }
         for r in talk.rows { let p = Line(r.title, r.why, .page) { [weak self] in self?.onOpen?(r.id) }; parts.append((p, p.high)) }
-        for d in talk.diffs.prefix(6) { let p = Line(d.title, d.was.isEmpty ? isOpen(d.id) ? "new, open now" : "new, press to open it" : d.said + "press to see what changed", d.was.isEmpty ? .bone : .eye) { [weak self] in d.was.isEmpty ? self?.onOpen?(d.id) : self?.onSee?(d) }; parts.append((p, p.high)) }
+        for d in talk.diffs.prefix(6) { let p = Line(d.title, d.was.isEmpty ? isOpen(d.id) ? "new, open now" : "new, press to open it" : d.said + "press to see what changed", d.was.isEmpty ? .plus : .eye) { [weak self] in d.was.isEmpty ? self?.onOpen?(d.id) : self?.onSee?(d) }; parts.append((p, p.high)) }
         if talk.diffs.count > 6 { text("and \(talk.diffs.count - 6) more", Ink.dim, Face.plain(12)) }
         for (i, c) in talk.choices.enumerated() { choice(i, c) }
     }
