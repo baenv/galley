@@ -329,8 +329,10 @@ extension App {
         t.step = "copying the notes"
         chat.show(t)
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("galley-\(UUID().uuidString)", isDirectory: true)
-        store.copies(to: work) { [weak self] copies in
+        store.copies(to: work, keeps: { Secrets.named($0) || !Secrets.find($1).isEmpty }) { [weak self] copies in
             guard let self else { return }
+            let kept = store.notes.values.filter { !$0.pending }.count - (copies?.count ?? 0)
+            if copies != nil, kept > 0 { strip.say("\(kept) \(kept == 1 ? "note was" : "notes were") kept from Claude, because of what looks like a secret in \(kept == 1 ? "it" : "them").") }
             guard let copies else { t.answer = "The notes could not be copied."; t.stage = .failed; chat.show(t); return }
             let before = chat.talks.filter { $0 !== t && !$0.answer.isEmpty }.suffix(4).map { "They asked: \($0.words)\nThe answer: \($0.said)" }.joined(separator: "\n\n")
             let all = copies.sorted { $0.value.file < $1.value.file }.prefix(1500).map { "\($0.value.file) | \(self.name($0.key))\($0.key == self.now ? " | open now" : "")" }.joined(separator: "\n")

@@ -28,7 +28,7 @@ priv fn read_with(s: str, names: Names, caret: u64) -> str {
             if p.style > 0 { out.push_str("^${p.style}") }
             if p.link > 0 {
                 let l = n.links[(p.link - 1).to_u64()]
-                out.push_str(match l.kind { .Web => "@", .Written => if l.id.is_some() { "!" } else { "?" }, .Found => "~" })
+                out.push_str(match l.kind { .Web => "@", .Written => if l.id.is_some() { "!" } else { "?" }, .Found => "~", .Secret => "*" })
             }
             match p.op {
                 .Text => out.push_bytes(n.text.view_of()[p.from..p.to]),
@@ -53,6 +53,12 @@ test "blocks and pieces" {
     assert read_as("> q\n\n---\n\n    code", no) == "Q{P(q|)}RC(^4code\n|)"
     assert read_as(r"See [a](http://b.c) and `x_1` $a_b$ and $$c|d$$ x", no) == r"P(See |@a| and |^4x_1| |$a_b$| and |[[c|d]]| x|)"
     assert read_as(r"A[^1] b[^2] c[^1] d[^z]", no) == "P(A[^1] b[^2] c[^1] d[^z]|)"
+}
+
+test "a secret shows its name" {
+    let no = Names.none()
+    assert read_as("Key {{secret:github-token}} here", no) == "P(Key |^4*github-token| here|)"
+    assert read_as("`{{secret:a}}` {{secret:A b}} {{secret:}}", no) == "P(^4{{secret:a}}| {{secret:A b}} {{secret:}}|)"
 }
 
 test "tables hold math with bars" {

@@ -12,9 +12,10 @@
 2. Formatting adds structure and never changes, adds or removes a word. What cannot be done that way is not done.
 3. Words are turned into a formula only when the writer takes the offer.
 4. A link that Galley finds is shown and never written into the text.
-5. Nothing leaves the Mac without a yes. Formatting, search, links, duplicates and combining run here and cost nothing.
+5. Nothing leaves the Mac without a yes. The backup goes to a private git repository the writer names, and to no other place. Formatting, search, links, duplicates and combining run here and cost nothing.
 6. Every change made by asking can be undone. Notes go to the Trash and are never erased.
-7. The app is dark. PDF is black on white.
+7. A password or a key is kept in the Keychain and only its name stands in the note. A note that seems to hold one is not backed up until the writer has decided.
+8. The app is dark. PDF is black on white.
 
 ## Done when
 

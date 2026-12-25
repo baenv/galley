@@ -44,6 +44,8 @@ pub enum LinkKind {
     Written
     /// A title found in the text.
     Found
+    /// The name of a secret; what it stands for is never in the note.
+    Secret
 }
 
 @derive(Copy)
@@ -283,6 +285,17 @@ priv fn Note.fill(mut n: Note, mut r: Reading, s: [u8], m: Masked, names: Names,
                     n.say(r, first, s[label.from..label.to], style, label.from)
                     r.link = outer
                     if near { n.say(r, first, s[label.to..f.to], style | FAINT, label.to) }
+                }
+                .Secret => {
+                    if near { n.say(r, first, s[f.from..f.a], style | FAINT, f.from) }
+                    let from = n.text.len()
+                    n.text.push_bytes(s[f.a..f.b])
+                    n.links.push(Link { kind: .Secret, from, to: n.text.len(), id: .None })
+                    let outer = r.link
+                    r.link = n.links.len().to_u32()
+                    n.say(r, first, s[f.a..f.b], style | CODED, f.a)
+                    r.link = outer
+                    if near { n.say(r, first, s[f.b..f.to], style | FAINT, f.b) }
                 }
                 .Foot => {
                     let which: Option<u64> = .None

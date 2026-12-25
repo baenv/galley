@@ -119,6 +119,7 @@ priv fn Writer.pieces(mut w: Writer, f: Fonts, n: Note, first: u64, to: u64, ins
             let start = i == first || n.pieces[i - 1].link != p.link
             if start && !(l.kind is .Found) {
                 if l.kind is .Web { w.out.push_str("\\href{"); tex_address(mut w.out, text[l.from..l.to]); w.out.push_str("}{") }
+                else if l.kind is .Secret { w.out.push_byte('{') }
                 else { w.out.push_str("\\notelink{") }
             }
         }

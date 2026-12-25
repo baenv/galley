@@ -166,7 +166,7 @@ priv fn base_link(n: Note, first: u64, to: u64) -> u32 {
 priv fn link_tone(n: Note, link: u32) -> u8 {
     if link == 0 { return BLACK }
     let l = n.links[(link - 1).to_u64()]
-    match l.kind { .Web => WEB, .Written => if l.id.is_some() { LINKED } else { MISSING }, .Found => AUTO }
+    match l.kind { .Web => WEB, .Written => if l.id.is_some() { LINKED } else { MISSING }, .Found => AUTO, .Secret => LOCKED }
 }
 
 priv fn key_of(n: Note, first: u64, to: u64, base: u32) -> u64 {

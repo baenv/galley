@@ -4,6 +4,8 @@
 |:--|:--|
 | Notes | `iCloud Drive/Galley` when iCloud Drive is on, else `~/Galley`; one Markdown file to a note |
 | Pictures in notes | beside the notes |
+| History of the notes | `~/Library/Application Support/Galley/history.git`, a git directory outside the notes' folder (`app/Backup.swift`) |
+| Secrets | login Keychain, service `local.galley.secrets`; the note holds `{{secret:name}}` |
 | Index, links, ranks | in memory, made again from the files at each start; never in iCloud |
 | Settings | defaults of `local.galley`; the test copy uses `local.galley.dev` |
 | App | `~/Applications/Galley.app`, signed for this Mac only |
@@ -15,8 +17,16 @@
 - iCloud's conflict versions become notes of their own as well.
 - A note that is still in iCloud is listed as "coming" and cannot be typed into until it is here.
 
+## Backup
+
+- A note in which `Secrets.find` sees something is left out of the commit, and the side shows it. The finder knows common keys and words after "password:" and the like. It cannot know a password that stands alone.
+- What another Mac pushed is merged. When both changed the same lines, the other version becomes a note of its own, "(other Mac, date)".
+- To have the notes back on another Mac: `git clone` the repository, or set up the same address in Galley there. Secrets are not in it.
+- After a new build macOS may ask again for permission to the Keychain, since the app is signed ad hoc.
+
 ## What may leave this Mac
 
+- **Git:** the notes and their pictures, to the repository given in File, Back Up to Git. Committed three minutes after a change, pushed every hour, at the start and when quitting. Nothing is sent while anybody can read the repository on GitHub, or while that cannot be found out. The app keeps no login: it uses the SSH key of this Mac. GitHub itself could read a private repository.
 - **iCloud:** the notes, when the writer moves them there.
 - **Claude Code:** only for a request Galley cannot do itself, and only after "yes, this once" or "yes, from now on" (menu Galley, Claude May Read My Notes). It gets copies of the notes in a folder of its own. What it changed comes back only if the real note has not changed since. It uses the writer's own Claude account and its quota.
 - **Apple's model:** runs on this Mac. Nothing is sent.

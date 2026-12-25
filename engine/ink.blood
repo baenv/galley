@@ -28,6 +28,8 @@ pub const WRONG: u8 = 5
 /// Source shown because the caret is in it, and the marks beside it.
 pub const SOURCE: u8 = 6
 pub const MARKS: u8 = 7
+/// The name of a secret.
+pub const LOCKED: u8 = 8
 
 /// One line of set type: what is on it, and how far it reaches above and below its baseline.
 @derive(Copy)

@@ -69,20 +69,24 @@ final class Store {
 
     struct Copy { let file: String, text: String }
     /// Copies every note that is here into a new folder, as Markdown, and tells what each copy is called.
-    func copies(to dir: URL, then: @escaping ([UInt32: Copy]?) -> Void) {
+    /// Notes that `keeps` says yes to stay out of it.
+    func copies(to dir: URL, keeps: @escaping (_ name: String, _ text: String) -> Bool = { _, _ in false }, then: @escaping ([UInt32: Copy]?) -> Void) {
         work.async {
+            let all = self.files.compactMap { id, f in f.pending ? nil : f.url.flatMap { u in self.load(u).map { (id, Store.stem(u), $0.text) } } }
+            // Looking through the texts holds up no save.
+            DispatchQueue.global(qos: .userInitiated).async {
             var out: [UInt32: Copy] = [:], taken: Set<String> = []
             do {
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                for (id, f) in self.files where !f.pending {
-                    guard let u = f.url, let t = self.load(u) else { continue }
-                    var name = Store.stem(u) + ".md", n = 1
-                    while !taken.insert(name.lowercased()).inserted { n += 1; name = "\(Store.stem(u)) \(n).md" }
-                    try t.text.write(to: dir.appendingPathComponent(name), atomically: false, encoding: .utf8)
-                    out[id] = Copy(file: name, text: t.text)
+                for (id, stem, text) in all where !keeps(stem, text) {
+                    var name = stem + ".md", n = 1
+                    while !taken.insert(name.lowercased()).inserted { n += 1; name = "\(stem) \(n).md" }
+                    try text.write(to: dir.appendingPathComponent(name), atomically: false, encoding: .utf8)
+                    out[id] = Copy(file: name, text: text)
                 }
             } catch { out = [:]; DispatchQueue.main.async { then(nil) }; return }
             DispatchQueue.main.async { then(out) }
+            }
         }
     }
 
@@ -144,6 +148,58 @@ final class Store {
             self.scan()
             DispatchQueue.main.async(execute: then)
         }
+    }
+
+    /// A file that is to go from `old` to `new`; nil is no file.
+    struct Change { let path: String, old: Data?, new: Data? }
+
+    /// Takes in what came from another Mac, and waits until it is on disk. Where the file is no longer as `old`,
+    /// both are kept. False when something could not be written. Not to be called on the main thread.
+    func take(_ changes: [Change]) -> Bool {
+        work.sync {
+            var good = true
+            // A name that only changed its case is one file here, and not one that went and one that came.
+            var gone: [String: Change] = [:]
+            for c in changes where c.new == nil { gone[Store.fold(c.path)] = c }
+            var came: Set<String> = []
+            for c in changes where c.new != nil { came.insert(Store.fold(c.path)) }
+            for c in changes {
+                if c.new == nil, came.contains(Store.fold(c.path)) { continue }
+                var c = c
+                if c.old == nil, let was = gone[Store.fold(c.path)] { c = Change(path: c.path, old: was.old, new: c.new); recase(was.path, c.path) }
+                let u = folder.appendingPathComponent(c.path)
+                let barred = coordinate(writing: u) { u in
+                    do {
+                        let there = FileManager.default.fileExists(atPath: u.path) ? try Data(contentsOf: u) : nil
+                        if there == c.new { return }
+                        guard let new = c.new else {
+                            // Somebody threw it away elsewhere. What was changed here since stays.
+                            if there == c.old { try FileManager.default.trashItem(at: u, resultingItemURL: nil) }
+                            return
+                        }
+                        if there == nil || there == c.old {
+                            try FileManager.default.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+                            try new.write(to: u, options: .atomic)
+                            return
+                        }
+                        // The same version may have been kept the last time already.
+                        let dir = u.deletingLastPathComponent(), stem = Store.stem(u) + " ("
+                        for f in try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) where Store.stem(f).hasPrefix(stem) { if try Data(contentsOf: f) == new { return } }
+                        try new.write(to: Store.unused(dir, Store.stem(u) + " (other Mac)", u.pathExtension), options: .withoutOverwriting)
+                        say("\(Store.stem(u)) was changed on two Macs. The other version is kept beside it.")
+                    } catch { good = false }
+                }
+                if barred != nil { good = false }
+            }
+            scan()
+            return good
+        }
+    }
+
+    private func recase(_ was: String, _ name: String) {
+        let from = folder.appendingPathComponent(was), to = folder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: from.path) else { return }
+        try? FileManager.default.moveItem(at: from, to: to)
     }
 
     /// Waits until everything asked for so far is done.
@@ -339,6 +395,8 @@ final class Store {
     // MARK: Names
 
     static func print(_ d: Data) -> Data { Data(SHA256.hash(data: d)) }
+    /// The same for two names that are one file on most Macs.
+    static func fold(_ path: String) -> String { path.precomposedStringWithCanonicalMapping.lowercased() }
     static func stem(_ u: URL) -> String { u.deletingPathExtension().lastPathComponent }
 
     /// A title as the name of a file.

@@ -66,6 +66,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var started = false
     private var saver: Timer?, pauser: Timer?
     private var asked: Set<String> = []
+    var backup: Backup?
+    var safe: Safe = Keychain()
+    /// Secrets the writer saw and left for now, by their letters.
+    var left: Set<String> = []
     private(set) var ideas: [(line: String, idea: Idea)] = []
     private var asking: Task<Void, Never>?
 
@@ -89,6 +93,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         }
         store = Store(folder: folder)
         super.init()
+        lookAfter()
     }
 
     // MARK: Building
@@ -112,6 +117,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         layOut()
         listen()
         store.look()
+        backup?.start()
     }
 
     private func build() {
@@ -123,7 +129,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         split.setHoldingPriority(.init(250), forSubviewAt: 1)
 
         make = Press("new note", .bone, .boxed, tip: "Start a note (Command N)") { [weak self] in self?.newNote(nil) }
-        move = Press("", nil, .quiet) { [weak self] in self?.moveToCloud() }
+        move = Press("", nil, .quiet) { [weak self] in self?.placePressed() }
         side.paint = { s in
             Ink.line.setFill()
             CGRect(x: 20, y: s.height - 58, width: s.width - 40, height: 1).fill()
@@ -203,6 +209,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         editor.link = { [weak self] i in
             guard let self, facts.links.indices.contains(i - 1) else { return nil }
             let l = facts.links[i - 1], found = l.kind == "found"
+            if l.kind == "secret" { return ("A secret. Its letters are in the Keychain and not in this note. Press to copy or see it.", false) }
             return (l.kind == "web" ? l.to : l.id == 0 ? "\(l.to) is not written yet. Press to start it." : found ? "The title of another note. Press with Command to open it." : "Open \(titles[l.id]?.title ?? l.to)", found)
         }
         paper.picture = { [weak self] in self?.pictures[$0] }
@@ -223,6 +230,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         store.onTexts = { [weak self] texts, gone in
             guard let self else { return }
             shelf.change(put: texts.map { ($0.id, $0.file, $0.text.text) }, drop: gone) { self.learn($0) }
+            backup?.touch()
             for t in texts where t.id == now {
                 // It is being read, or it has come from iCloud just now and can be.
                 guard loaded else { if coming { bring(t.id) }; continue }
@@ -391,6 +399,15 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         return t.isEmpty || Store.clean(t) == n.name ? nil : t
     }
 
+    /// Lets the file take the name of the title now, and not only when the note is left.
+    func nameAfterTitle() {
+        set()
+        guard let name = fileName() else { return }
+        dirty = true
+        save(name: name)
+        named = name
+    }
+
     /// The title, or the first words of a note without one.
     private func title() -> String {
         if !facts.title.isEmpty { return facts.title }
@@ -430,6 +447,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             switch r {
             case .done(let p):
                 if now == id, loaded { seen = p; if !dirty { state = "saved" } }
+                backup?.touch()
                 if kept.isEmpty, !loaded || state != "not saved" { strip.over(.saving) }
             case .empty: break
             case .failed(let why):
@@ -504,6 +522,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     func followLink(_ i: Int) {
         guard facts.links.indices.contains(i - 1) else { return }
         let l = facts.links[i - 1]
+        if l.kind == "secret" { showSecret(l.to); return }
         if l.kind == "web" { if let u = URL(string: l.to), ["http", "https", "mailto"].contains(u.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(u) }; return }
         if l.id != 0 { open(l.id); return }
         start("# \(l.to)\n\n")
@@ -534,6 +553,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         if editor.hasMarkedText() { pauser = .scheduledTimer(withTimeInterval: 1.4, repeats: false) { [weak self] _ in self?.paused() }; return }
         if types { shape(all: false) }
         if suggests { suggest(all: false) }
+        lookForSecrets()
     }
 
     /// Gives lines their marks. As somebody types, that is only what they wrote and left: the lines around the
@@ -609,17 +629,19 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     // MARK: Where the notes are
 
-    private func showPlace() {
-        let cloud = Place.hasCloud
-        place_.stringValue = place == .cloud ? "in iCloud Drive" : place == .given ? "in \(store.folder.lastPathComponent)" : "on this Mac only"
-        side.icon = place == .cloud ? (.vessel, .wet) : (.dish, .near)
-        move.words = place == .here ? (cloud ? "move to icloud" : "how to turn on icloud") : "show the folder"
+    func showPlace() {
+        let s = backup?.status ?? .init()
+        let time = DateFormatter(); time.dateFormat = "HH:mm"
+        place_.stringValue = !s.linked ? (place == .cloud ? "in iCloud Drive" : place == .given ? "in \(store.folder.lastPathComponent)" : "on this Mac only")
+            : s.problem != nil ? "backup is waiting" : !s.held.isEmpty ? "\(s.held.count) not backed up" : s.sent.map { "backed up \(time.string(from: $0))" } ?? "backing up"
+        side.icon = s.linked ? (s.problem == nil && s.held.isEmpty ? (.vessel, .wet) : (.stitch, .wet)) : place == .cloud ? (.vessel, .wet) : (.dish, .near)
+        move.words = s.linked ? (s.problem != nil || !s.held.isEmpty ? "show why" : "back up now") : backup != nil ? "back up with git" : "show the folder"
         side.needsLayout = true
         side.needsDisplay = true
     }
 
-    private func moveToCloud() {
-        if place != .here { NSWorkspace.shared.open(store.folder); return }
+    func moveToCloud() {
+        guard place == .here else { return }
         if !Place.hasCloud {
             strip.say("iCloud Drive is off on this Mac. Turn it on in System Settings, under your name, iCloud. Then your notes can move there.", ("open settings", { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings")!) }))
             return
@@ -627,7 +649,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         // How saves on their way end is heard first: afterwards the notes have other numbers.
         store.settle()
         if saving.values.contains(where: { $0 > 0 }) { DispatchQueue.main.async { [weak self] in self?.moveToCloud() }; return }
-        if let why = flush(name: fileName()) { strip.say("Your notes stay here for now, because one could not be saved: \(why)"); return }
+        // The backup is out of the way first, or it would see half of the notes as gone.
+        if let b = backup { backup = nil; b.stop { [weak self] in self?.moveToCloud() }; return }
+        if let why = flush(name: fileName()) { lookAfter(); backup?.start(); strip.say("Your notes stay here for now, because one could not be saved: \(why)"); return }
         leave()
         editor.open("")
         store.close()
@@ -639,7 +663,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         place = .cloud
         started = false
         titles = [:]; known = ""
+        lookAfter()
         hear()
+        backup?.start()
         showPlace()
         store.look()
     }
@@ -727,6 +753,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         case #selector(toggleClaude(_:)): i.state = mayClaude ? .on : .off; return hasClaude
         case #selector(useIdea(_:)): return !ideas.isEmpty
         case #selector(savePDF(_:)), #selector(saveTeX(_:)), #selector(formatNote(_:)), #selector(finder(_:)), #selector(trash(_:)): return i.tag > 0 || now != nil
+        case #selector(backUp(_:)): return backup?.status.linked == true
+        case #selector(setUpBackup(_:)): return backup != nil
+        case #selector(moveNotes(_:)): return place == .here
+        case #selector(hideSelection(_:)): return now != nil && editor.selectedRange().length > 0
         case #selector(toggleSide(_:)): i.title = side.isHidden ? "Show Notes" : "Hide Notes"
         default: break
         }
@@ -748,8 +778,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             bar.addItem(top)
         }
         menu("Galley", [("About Galley", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""), ("", nil, ""), ("Claude May Read My Notes", #selector(toggleClaude(_:)), ""), ("", nil, ""), ("Hide Galley", #selector(NSApplication.hide(_:)), "c h"), ("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "co h"), ("", nil, ""), ("Quit Galley", #selector(NSApplication.terminate(_:)), "c q")])
-        menu("File", [("New Note", #selector(newNote(_:)), "c n"), ("", nil, ""), ("Save PDF", #selector(savePDF(_:)), "c e"), ("Save LaTeX File", #selector(saveTeX(_:)), "cs e"), ("", nil, ""), ("Show Note in Finder", #selector(finder(_:)), ""), ("Show Notes Folder", #selector(folder(_:)), ""), ("", nil, ""), ("Move Note to Trash", #selector(trash(_:)), "")])
-        menu("Edit", [("Undo", Selector(("undo:")), "c z"), ("Redo", Selector(("redo:")), "cs z"), ("", nil, ""), ("Cut", #selector(NSText.cut(_:)), "c x"), ("Copy", #selector(NSText.copy(_:)), "c c"), ("Paste", #selector(NSText.paste(_:)), "c v"), ("Select All", #selector(NSText.selectAll(_:)), "c a"), ("", nil, ""), ("Ask Galley", #selector(askGalley(_:)), "c k"), ("Search All Notes", #selector(findNotes(_:)), "cs o"), ("Find in This Note", #selector(NSTextView.performFindPanelAction(_:)), "c f")])
+        menu("File", [("New Note", #selector(newNote(_:)), "c n"), ("", nil, ""), ("Save PDF", #selector(savePDF(_:)), "c e"), ("Save LaTeX File", #selector(saveTeX(_:)), "cs e"), ("", nil, ""), ("Show Note in Finder", #selector(finder(_:)), ""), ("Show Notes Folder", #selector(folder(_:)), ""), ("", nil, ""), ("Back Up Now", #selector(backUp(_:)), ""), ("Back Up to Git", #selector(setUpBackup(_:)), ""), ("Move Notes to iCloud Drive", #selector(moveNotes(_:)), ""), ("", nil, ""), ("Move Note to Trash", #selector(trash(_:)), "")])
+        menu("Edit", [("Undo", Selector(("undo:")), "c z"), ("Redo", Selector(("redo:")), "cs z"), ("", nil, ""), ("Cut", #selector(NSText.cut(_:)), "c x"), ("Copy", #selector(NSText.copy(_:)), "c c"), ("Paste", #selector(NSText.paste(_:)), "c v"), ("Select All", #selector(NSText.selectAll(_:)), "c a"), ("", nil, ""), ("Hide Selection in Keychain", #selector(hideSelection(_:)), "cs h"), ("", nil, ""), ("Ask Galley", #selector(askGalley(_:)), "c k"), ("Search All Notes", #selector(findNotes(_:)), "cs o"), ("Find in This Note", #selector(NSTextView.performFindPanelAction(_:)), "c f")])
         bar.items.last?.submenu?.items.last?.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
         menu("Format", [("Format Note", #selector(formatNote(_:)), "cs f"), ("Format as I Type", #selector(toggleTyping(_:)), ""), ("", nil, ""), ("Suggest Formulas", #selector(toggleIdeas(_:)), ""), ("Use Suggested Formula", #selector(useIdea(_:)), "c \r")])
         menu("View", [("Hide Notes", #selector(toggleSide(_:)), "tc s"), ("", nil, ""), ("Larger Text", #selector(larger(_:)), "c +"), ("Smaller Text", #selector(smaller(_:)), "c -"), ("Normal Size", #selector(fits(_:)), "c 0")])
@@ -770,6 +800,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             return .terminateCancel
         }
         store.settle()
+        backup?.leave()
         for (folder, c) in running { c.stop(); try? FileManager.default.removeItem(at: folder) }
         guard let id = now else { return .terminateNow }
         if let n = store.notes[id]?.name { UserDefaults.standard.set(name.map(Store.clean) ?? n, forKey: "open") }
@@ -784,9 +815,9 @@ final class Split: NSSplitView { override var dividerColor: NSColor { Ink.line }
 final class Strip: NSView {
     var onSize: (() -> Void)?
     var onUse: (() -> Void)?, onLeave: (() -> Void)?
-    private var note: (words: String, act: (String, () -> Void)?)?, about: About?
+    private var note: (words: String, act: (String, () -> Void)?)?, about: About?, other: Press?
     /// What a message is about, for one that means nothing once that is over.
-    enum About { case page, saving }
+    enum About { case page, saving, secret }
     var says: String? { note?.words }
     private var idea: (words: String, at: Int, of: Int, sheet: Sheet)?
     private var timer: Timer?
@@ -802,16 +833,18 @@ final class Strip: NSView {
         if note != nil { return max(52, words(note!.words).boundingRect(with: CGSize(width: room, height: 400), options: .usesLineFragmentOrigin).height + 30) }
         return idea == nil ? 0 : max(64, paper.height + 24)
     }
-    private var room: CGFloat { max(120, (superview?.bounds.width ?? 400) - 72 - 40 - (act?.intrinsicContentSize.width ?? 0)) }
+    private var room: CGFloat { max(120, (superview?.bounds.width ?? 400) - 72 - 40 - (act?.intrinsicContentSize.width ?? 0) - (other.map { $0.intrinsicContentSize.width + 16 } ?? 0)) }
     private func words(_ s: String) -> NSAttributedString { s.ink(Ink.body, Face.plain(12)) }
 
-    func say(_ s: String, _ a: (String, () -> Void)? = nil, about: About? = nil) {
+    func say(_ s: String, _ a: (String, () -> Void)? = nil, or b: (String, () -> Void)? = nil, about: About? = nil) {
+        other?.removeFromSuperview()
+        other = b.map { b in Press(b.0, nil, .quiet) { [weak self] in self?.quiet(); b.1() } }
         note = (s, a)
         self.about = about
         act?.removeFromSuperview()
         act = a.map { a in Press(a.0, nil, .boxed) { [weak self] in self?.quiet(); a.1() } }
         timer?.invalidate()
-        timer = .scheduledTimer(withTimeInterval: a == nil ? 7 : 14, repeats: false) { [weak self] _ in self?.quiet() }
+        timer = .scheduledTimer(withTimeInterval: a == nil ? 7 : b == nil ? 14 : 45, repeats: false) { [weak self] _ in self?.quiet() }
         NSAccessibility.post(element: NSApp.mainWindow ?? self, notification: .announcementRequested, userInfo: [.announcement: s, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         changed()
     }
@@ -831,7 +864,7 @@ final class Strip: NSView {
 
     private func changed() {
         subviews.forEach { $0.removeFromSuperview() }
-        if note != nil { if let act { addSubview(act) }; addSubview(shut) } else if idea != nil { addSubview(use); addSubview(leave) }
+        if note != nil { if let act { addSubview(act) }; if let other { addSubview(other) }; addSubview(shut) } else if idea != nil { addSubview(use); addSubview(leave) }
         needsLayout = true; needsDisplay = true
         onSize?()
     }
@@ -852,6 +885,7 @@ final class Strip: NSView {
         if note != nil {
             shut.frame = CGRect(x: w - 40, y: (h - 24) / 2, width: 20, height: 24)
             if let act { let s = act.intrinsicContentSize; act.frame = CGRect(x: w - 56 - s.width, y: (h - 28) / 2, width: s.width, height: 28) }
+            if let other { let s = other.intrinsicContentSize; other.frame = CGRect(x: (act?.frame.minX ?? w - 56) - 16 - s.width, y: (h - 24) / 2, width: s.width, height: 24) }
         } else {
             let u = use.intrinsicContentSize, l = leave.intrinsicContentSize
             leave.frame = CGRect(x: w - 24 - l.width, y: (h - 24) / 2, width: l.width, height: 24)

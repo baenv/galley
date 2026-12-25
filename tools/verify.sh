@@ -9,10 +9,11 @@ part() { local n=$1; shift; "$@" >$log/$n 2>&1; echo $? >$log/$n.code }
 part engine blood test &
 part files zsh -c 'swiftc -Onone -swift-version 5 app/Store.swift tools/filetest/main.swift -o .build/filetest -module-name filetest && .build/filetest' &
 part formulas zsh -c 'swiftc -Onone -swift-version 5 app/Writer.swift tools/ideas/main.swift -o .build/ideas -module-name ideas && .build/ideas' &
+part backup zsh tools/backuptest.sh &
 part app zsh tools/apptest.sh $@ &
 wait
 bad=0
-for n in engine files formulas app; do
+for n in engine files formulas backup app; do
   if [[ $(<$log/$n.code) == 0 ]]; then echo "ok      $n: $(tail -1 $log/$n)"; else bad=1; echo "FAILED  $n"; rg -i 'fail|not ok|error' $log/$n | head -20; fi
 done
 exit $bad

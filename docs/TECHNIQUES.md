@@ -47,7 +47,9 @@ What each one solves for the writer, whether Galley uses it, and why.
 | Technique | What the writer gets | Kept | Why |
 |:--|:--|:-:|:--|
 | SHA-256 of the text last read | No note is written over by accident | yes | `app/Store.swift`. If the file is not what Galley knew, both texts stay |
-| iCloud Drive as plain files [11] | Notes on every Mac, readable without Galley | yes | It needs no server and no account of its own |
+| iCloud Drive as plain files [11] | Notes on every Mac, readable without Galley | yes | It needs no server and no account of its own; since 25 Dec the backup is git, and this is a choice in the menu |
+| Three-way merge by git's `merge-tree` | Notes changed on two Macs | yes | Works without touching the files; the same lines changed twice become two notes |
+| Patterns for known keys, and labels before passwords | Keep secrets out of the backup | yes | Quick, and each hit can be explained; it misses a password without a label |
 | Merging two versions word by word (CRDT) | No second note after a conflict | no | It needs a history beside the files, and working together is not in this version |
 
 ## Sources

@@ -21,8 +21,9 @@ let twice = "# Meeting\n\nAnna and Bo were there, and we talked about the rod.\n
 try write("Meeting", twice)
 
 setenv("GALLEY_FOLDER", notes.path, 1)
+setenv("GALLEY_HISTORY", root.appendingPathComponent("history.git").path, 1)
 setenv("GALLEY_CLAUDE", here.appendingPathComponent("tools/apptest/claude.py").path, 1)
-for k in ["claude", "types", "suggests", "open"] { UserDefaults.standard.removeObject(forKey: k) }
+for k in ["claude", "types", "suggests", "open", "notSecret"] { UserDefaults.standard.removeObject(forKey: k) }
 UserDefaults.standard.set(false, forKey: "suggests")
 Type.folder = here.appendingPathComponent("fonts")
 Face.load(Type.folder)
@@ -365,6 +366,90 @@ app.window.setContentSize(NSSize(width: 720, height: 560))
 app.paper.contentView.scroll(to: .zero)
 wait(0.2); picture("narrow")
 check(app.side.frame.width >= 210, "a narrow window leaves the list its room", app.side.frame.width)
+
+// Secrets, and the backup
+
+final class Pocket: Safe {
+    var all: [String: String] = [:], shut = false
+    func named(_ kind: String) -> String { all.keys.first { $0.hasPrefix(kind + "-") } ?? "none" }
+    func read(_ n: String) -> String? { all[n] }
+    func keep(_ n: String, _ s: String) -> String? { if shut { return "it is locked" }; all[n] = s; return nil }
+}
+let vault = Pocket()
+app.safe = vault
+let far = root.appendingPathComponent("far.git").path, key = "ghp_" + String(repeating: "aB3", count: 12)
+func git(_ a: String...) -> String {
+    let p = Process(), o = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/bin/env"); p.arguments = ["git"] + a; p.standardOutput = o; p.standardError = FileHandle.nullDevice
+    try! p.run(); let d = o.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
+    return String(decoding: d, as: UTF8.self)
+}
+app.window.setContentSize(NSSize(width: 1160, height: 860))
+_ = git("init", "-q", "--bare", "-b", "main", far)
+fresh()
+type("# Server\n\nThe token is \(key) for now.\n\nThe password: meo123\n\n")
+app.save(); app.store.settle()
+var linked: String?? = nil
+app.backup!.link(far) { linked = .some($0) }
+check(until(20) { linked != nil } && linked! == nil, "a backup is set up", linked as Any)
+let itsFile = (try? FileManager.default.contentsOfDirectory(at: app.store.folder, includingPropertiesForKeys: nil))!.first { (try? String(contentsOf: $0, encoding: .utf8))?.contains(key) == true }!.lastPathComponent
+let sent = git("--git-dir=\(far)", "ls-tree", "--name-only", "main")
+check(sent.contains("Welcome to Galley.md") && !sent.contains(itsFile) && app.backup!.status.held.keys.sorted() == [itsFile], "a note with a secret in it is not sent")
+wait(0.05); picture("held")
+check(until(6) { app.strip.says?.contains("looks like a secret") ?? false }, "a secret is noticed", app.strip.says ?? "")
+check(app.strip.says?.contains(key) == false, "and not shown whole")
+picture("secret-found")
+vault.shut = true
+app.putAway(page.text.range(of: key), "github-token")
+check(page.string.contains(key) && app.strip.says?.contains("locked") == true, "what the Keychain does not take stays in the note")
+vault.shut = false
+wait(0.05)
+app.putAway(page.text.range(of: key), "github-token")
+wait(0.05)
+app.putAway(page.text.range(of: "meo123"), "password")
+let gt = vault.named("github-token"), pw = vault.named("password")
+check(page.string.contains("is {{secret:\(gt)}} for") && page.string.contains("password: {{secret:\(pw)}}") && vault.all == [gt: key, pw: "meo123"], "it goes to the Keychain and leaves its name", page.string)
+page.undoManager?.undo(); page.undoManager?.undo()
+check(page.string.contains(key) && page.string.contains("meo123"), "undo brings it back", page.string)
+page.undoManager?.redo(); page.undoManager?.redo()
+check(!page.string.contains(key) && !page.string.contains("meo123"), "and redo puts it away", page.string)
+page.setSelectedRange(NSRange(location: page.text.length, length: 0))
+type("\nOne more line to look at.")
+wait(0.4); picture("secret")
+let nth = app.facts.links.firstIndex { $0.kind == "secret" }!
+app.followLink(nth + 1)
+check(app.strip.says?.contains("\(gt) is in the Keychain") == true && app.strip.says?.contains(key) == false, "pressing the name asks what to do", app.strip.says ?? "")
+let clip = NSPasteboard(name: .init("galley-test-secret")); Secrets.copy("meo123", to: clip)
+check(clip.string(forType: .string) == "meo123" && clip.types?.contains(.init("org.nspasteboard.ConcealedType")) == true, "a copied secret is marked as one")
+clip.releaseGlobally()
+for (ext, u) in [("pdf", root.appendingPathComponent("s.pdf")), ("tex", root.appendingPathComponent("s.tex"))] {
+    if ext == "pdf" { try app.pdf(to: u) } else { try app.tex(to: u) }
+    let t = ext == "pdf" ? PDFDocument(url: u)?.string ?? "" : (try? String(contentsOf: u, encoding: .utf8)) ?? ""
+    check(t.contains("github-") && !t.contains("aB3") && !t.contains("meo123"), "the \(ext) has the name only", t)
+}
+app.save(); app.store.settle()
+var gone = false
+app.backup!.sync { gone = true }
+until(20) { gone }
+check(git("--git-dir=\(far)", "show", "main:Server.md").contains("{{secret:\(gt)}}") && app.backup!.status.held.isEmpty, "then the note is sent, under its title", app.backup!.status)
+check(!git("--git-dir=\(far)", "log", "-p", "--all").contains("aB3aB3") && !git("--git-dir=\(far)", "log", "-p", "--all").contains("meo123"), "and no version of it has the secret")
+wait(0.1); picture("backed-up")
+page.setSelectedRange(page.text.range(of: "secret:")); app.putAway(page.text.range(of: "token"), "secret")
+check(page.string.hasPrefix("# Server") && page.string.contains("{{secret:\(pw)}}"), "a word that stands in the marks themselves does no harm", page.string)
+fresh()
+type("# password: hunter22\n\nPIN: 4821, order 48215, again 4821.\n")
+app.save(); app.store.settle()
+app.open(app.store.notes.values.first { $0.name == "Welcome to Galley" }!.id); wait(0.4)
+let secretly = app.store.notes.values.first { $0.name.contains("hunter22") }
+check(secretly != nil && Secrets.named(secretly!.name), "a secret in a title is seen in the file's name", app.store.notes.values.map(\.name))
+app.open(secretly!.id); wait(0.4)
+app.putAway(page.text.range(of: "4821"), "password")
+check(page.string.contains("order 48215") && !page.string.contains("4821,") && !page.string.contains("4821."), "only whole words are put away", page.string)
+wait(0.05)
+app.putAway(page.text.range(of: "hunter22"), "password")
+app.store.settle(); wait(0.1)
+let newName = app.store.url(secretly!.id)!.lastPathComponent
+check(!newName.contains("hunter22") && !Secrets.named((newName as NSString).deletingPathExtension), "and the file loses the secret from its name at once", newName)
 
 // A thousand notes
 

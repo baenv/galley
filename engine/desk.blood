@@ -118,7 +118,7 @@ pub fn Desk.facts(d: Desk) -> Facts {
         if b.kind is .Head { out.outline.push(Heading { text: t, level: b.level, from: b.src.from }) }
     }
     for l in n.links {
-        out.links.push(Leads { kind: match l.kind { .Web => "web", .Written => "written", .Found => "found" }, to: slice_str(n.text.view_of(), Slice { from: l.from, to: l.to }), id: l.id ?? 0 })
+        out.links.push(Leads { kind: match l.kind { .Web => "web", .Written => "written", .Found => "found", .Secret => "secret" }, to: slice_str(n.text.view_of(), Slice { from: l.from, to: l.to }), id: l.id ?? 0 })
     }
     for p in d.book.problems { out.troubles.push(Trouble { from: p.from, to: p.to, text: p.text.clone() }) }
     for p in n.pieces { if p.op is .Image { out.images.push(slice_str(n.text.view_of(), Slice { from: p.from, to: p.to })) } }

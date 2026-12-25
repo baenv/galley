@@ -62,14 +62,14 @@ struct Sheet {
     enum Look { case screen, paper }
 
     private static func ink(_ n: Int) -> CGColor { CGColor(srgbRed: CGFloat(n >> 16) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1) }
-    /// Text, web address, link, found link, link to no note, mistake, source, marks.
-    private static let tones: [CGColor] = [0xE4E4E4, 0xFF9AA8, 0xFF4057, 0xE4E4E4, 0xA2A2A2, 0xFF4057, 0xF54860, 0x808080].map(ink)
+    /// Text, web address, link, found link, link to no note, mistake, source, marks, secret.
+    private static let tones: [CGColor] = [0xE4E4E4, 0xFF9AA8, 0xFF4057, 0xE4E4E4, 0xA2A2A2, 0xFF4057, 0xF54860, 0x808080, 0xFF9AA8].map(ink)
     private static let black = CGColor(gray: 0, alpha: 1)
 
     /// Draws the page into a context whose origin is the page's top left corner, y up, in TeX points.
     func draw(_ c: CGContext, _ look: Look, picture: (String) -> CGImage?) {
         c.setShouldSmoothFonts(false)
-        func ink(_ tone: UInt8) { c.setFillColor(look == .paper ? (tone == 5 ? Sheet.tones[5] : Sheet.black) : Sheet.tones[min(Int(tone), 7)]) }
+        func ink(_ tone: UInt8) { c.setFillColor(look == .paper ? (tone == 5 ? Sheet.tones[5] : Sheet.black) : Sheet.tones[min(Int(tone), 8)]) }
         for q in pictures { if let i = picture(q.name) { c.draw(i, in: CGRect(x: q.box.minX, y: -q.box.maxY, width: q.box.width, height: q.box.height)) } }
         for b in bars { ink(b.tone); c.fill(CGRect(x: b.box.minX, y: -b.box.maxY, width: b.box.width, height: b.box.height)) }
         c.textMatrix = .identity
@@ -81,6 +81,16 @@ struct Sheet {
             }
             guard let f = Type.font(r.face, r.size) else { continue }
             CTFontDrawGlyphs(f, r.glyphs.map { CGGlyph(truncatingIfNeeded: $0) }, r.places, r.places.count, c)
+        }
+        // The name of a secret stands in a frame of its own.
+        c.setStrokeColor(look == .paper ? Sheet.black : Sheet.tones[8])
+        c.setLineWidth(0.4)
+        for r in runs where r.tone == 8 {
+            let wide = CGFloat(r.size) * 0.525
+            var from: CGPoint?, last = CGPoint.zero
+            func frame() { if let a = from { c.stroke(CGRect(x: a.x - 1.5, y: a.y - 3, width: last.x + wide - a.x + 3, height: CGFloat(r.size) + 1.5)) } }
+            for p in r.places { if from == nil || p.y != last.y || p.x - last.x > wide * 1.5 { frame(); from = p }; last = p }
+            frame()
         }
         guard look == .screen else { return }
         // A title that was found in the text gets a dotted line below.

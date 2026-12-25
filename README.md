@@ -8,7 +8,9 @@ A Mac app for notes that look like LaTeX while you type them. Write plain lines;
 - **Links by themselves.** The title of another note is a link wherever it stands. `[[` writes one by hand.
 - **Formulas from words.** "one half m v squared" is offered as a formula, by Apple's model on this Mac. It goes in when you take it.
 - **PDF and .tex.** Black on white. The .tex compiles with a plain LaTeX.
-- **iCloud Drive.** Notes are Markdown files in a folder named Galley, in iCloud Drive when it is on, else in your home folder.
+- **Your own files.** Notes are Markdown files in a folder named Galley in your home folder, or in iCloud Drive.
+- **Backup with git.** To a private repository of yours, every hour. Two Macs can share one.
+- **Secrets stay out.** A password goes to the Keychain, and the note only names it.
 
 ## Install
 
