@@ -879,7 +879,7 @@ final class Strip: NSView {
         changed()
     }
 
-    private func quiet() { timer?.invalidate(); note = nil; changed() }
+    func quiet() { timer?.invalidate(); note = nil; changed() }
     /// Takes a message away that is about this.
     func over(_ a: About) { if note != nil, about == a { quiet() } }
 
