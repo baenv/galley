@@ -8,49 +8,70 @@ final class Setup: Pane, NSTextFieldDelegate {
     var onEnd: ((_ done: Bool) -> Void)?
     /// Stops the first backup while it is under way.
     var onStop: (() -> Void)?
-    static let size = NSSize(width: 560, height: 408)
+    static let size = NSSize(width: 560, height: 464)
 
     private let box = NSTextField()
     private let says = Label("", Ink.dim, Face.plain(12))
     private lazy var site = Press("open github", nil, .boxed, tip: "Opens the page for a new repository in your browser") { NSWorkspace.shared.open(URL(string: "https://github.com/new")!) }
-    private lazy var how = Press("add an ssh key", nil, .boxed, tip: "GitHub's own page on how this Mac gets a key") { NSWorkspace.shared.open(URL(string: "https://docs.github.com/en/authentication/connecting-to-github-with-ssh")!) }
+    /// The public half of this Mac's key, when it has one. It is made to be given away.
+    private let key: URL?
+    private lazy var how = key == nil
+        ? Press("how to make a key", nil, .boxed, tip: "GitHub's own page on how this Mac gets a key") { NSWorkspace.shared.open(URL(string: "https://docs.github.com/en/authentication/connecting-to-github-with-ssh")!) }
+        : Press("copy it and open github", nil, .boxed, tip: "Copies the public key and opens the page to paste it into") { [weak self] in self?.give() }
     private lazy var go = Press("back up", nil, .main) { [weak self] in self?.send() }
     private lazy var no = Press("cancel", nil, .boxed) { [weak self] in self?.cancel() }
     private var busy = false
 
-    init() {
+    /// The public key a folder like ~/.ssh holds, the usual kinds first. Only names are looked at.
+    static func key(in folder: URL) -> URL? {
+        let all = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "pub" && !$0.lastPathComponent.hasSuffix("-cert.pub") }
+        func rank(_ u: URL) -> Int { ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"].firstIndex(of: u.lastPathComponent) ?? 3 }
+        return all.min { (rank($0), $0.lastPathComponent) < (rank($1), $1.lastPathComponent) }
+    }
+
+    private func give() {
+        guard let key, let words = try? String(contentsOf: key, encoding: .utf8) else { say("The key could not be read.", bad: true); return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(words.trimmingCharacters(in: .whitespacesAndNewlines), forType: .string)
+        NSWorkspace.shared.open(URL(string: "https://github.com/settings/ssh/new")!)
+    }
+
+    init(keys: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".ssh")) {
+        key = Setup.key(in: keys)
         super.init(frame: NSRect(origin: .zero, size: Setup.size))
+        let has = key != nil
         box.isBezeled = false; box.isBordered = false; box.drawsBackground = false; box.focusRingType = .none
         box.font = Face.plain(13); box.textColor = Ink.white; box.cell?.isScrollable = true; box.cell?.usesSingleLineMode = true
         box.placeholderAttributedString = "git@github.com:you/notes.git".ink(Ink.faint, Face.plain(13))
-        box.setAccessibilityLabel("SSH address of the repository")
+        box.setAccessibilityLabel("Address of the repository")
         box.delegate = self
         says.lineBreakMode = .byWordWrapping; says.maximumNumberOfLines = 0
         for v in [site, how, box, says, go, no] { addSubview(v) }
         go.isEnabled = false
+        say(Setup.first, bad: false)
         place = { [weak self] _, s in self?.lay(s) }
         paint = { s in
             func text(_ t: String, _ c: NSColor, _ y: CGFloat, _ x: CGFloat = 54, _ f: NSFont = Face.plain(13), h: CGFloat = 40) { t.ink(c, f).draw(with: CGRect(x: x, y: y, width: s.width - x - 28, height: h), options: .usesLineFragmentOrigin) }
             text("Back up notes", Ink.white, 24, 28, Face.bold(17))
             text("All notes and their pictures go to a git repository of yours, every hour and when Galley quits. Whoever can read the repository can read your notes.", Ink.body, 56, 28, h: 60)
-            for (n, y) in [("1", CGFloat(122)), ("2", 176), ("3", 262)] { text(n, Ink.red, y, 28, Face.bold(13)) }
-            text("Make an empty, private one. This Mac needs an SSH key there.", Ink.body, 122)
-            text("Paste its address.", Ink.body, 176)
-            text("Press back up. The first one goes right away.", Ink.body, 262)
-            Ink.field.setFill(); CGRect(x: 54, y: 200, width: s.width - 82, height: 32).fill()
-            Ink.edge.setStroke(); NSBezierPath(rect: CGRect(x: 54.5, y: 200.5, width: s.width - 83, height: 31)).stroke()
-            Icon.lock.draw(in: CGRect(x: 28, y: 299, width: 13, height: 13), .near)
-            text("A note that seems to hold a password or a key is held back until you decide.", Ink.dim, 297, 54)
+            for (n, y) in [("1", CGFloat(116)), ("2", 176), ("3", 236), ("4", 328)] { text(n, Ink.red, y, 28, Face.bold(13)) }
+            text("Make an empty, private repository.", Ink.body, 116)
+            text(has ? "This Mac has an SSH key. GitHub has to know it." : "This Mac needs an SSH key. None was found.", Ink.body, 176)
+            text("Paste the address of the repository, web or SSH.", Ink.body, 236)
+            text("Press back up. The first one goes right away.", Ink.body, 328)
+            Ink.field.setFill(); CGRect(x: 54, y: 260, width: s.width - 82, height: 32).fill()
+            Ink.edge.setStroke(); NSBezierPath(rect: CGRect(x: 54.5, y: 260.5, width: s.width - 83, height: 31)).stroke()
+            Icon.lock.draw(in: CGRect(x: 28, y: 360, width: 13, height: 13), .near)
+            text("A note that seems to hold a password or a key is held back until you decide.", Ink.dim, 358, 54)
         }
     }
     required init?(coder: NSCoder) { fatalError() }
 
     private func lay(_ s: CGSize) {
-        let w = site.intrinsicContentSize.width
-        site.frame = CGRect(x: 54, y: 142, width: w, height: 28)
-        how.frame = CGRect(x: 64 + w, y: 142, width: how.intrinsicContentSize.width, height: 28)
-        box.frame = CGRect(x: 64, y: 207, width: s.width - 102, height: 19)
-        says.frame = CGRect(x: 54, y: 236, width: s.width - 82, height: 20)
+        site.frame = CGRect(x: 54, y: 136, width: site.intrinsicContentSize.width, height: 28)
+        how.frame = CGRect(x: 54, y: 196, width: how.intrinsicContentSize.width, height: 28)
+        box.frame = CGRect(x: 64, y: 267, width: s.width - 102, height: 19)
+        says.frame = CGRect(x: 52, y: 298, width: s.width - 80, height: 20)
         let g = go.intrinsicContentSize, n = no.intrinsicContentSize
         go.frame = CGRect(x: s.width - 28 - g.width, y: s.height - 52, width: g.width, height: 28)
         no.frame = CGRect(x: go.frame.minX - 10 - n.width, y: s.height - 52, width: n.width, height: 28)
@@ -77,8 +98,9 @@ final class Setup: Pane, NSTextFieldDelegate {
         let w = Setup.wrong(address)
         go.isEnabled = w == nil && !busy
         let typed = box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        say(w ?? (address == typed ? "" : "Goes to \(address)"), bad: w != nil)
+        say(typed.isEmpty ? Setup.first : w ?? (address == typed ? "" : "Goes to \(address)"), bad: w != nil && !typed.isEmpty)
     }
+    private static let first = "Paste an address first, then back up can be pressed."
     private func say(_ s: String, bad: Bool) { says.stringValue = s; says.toolTip = s; says.textColor = bad ? Ink.red : Ink.dim }
 
     /// While notes are on their way this stops them, and the sheet stays to say how that ended.

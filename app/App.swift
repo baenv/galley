@@ -11,7 +11,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     let side = Pane(), middle = Pane()
     let search = Box("search notes", hint: "⌘⇧O")
     private let head = Masthead()
-    private let list = List("Notes", keeps: true), kin = List("Links of this note", keeps: false)
+    let list = List("Notes", keeps: true)
+    private let kin = List("Links of this note", keeps: false)
     let paper: Paper, editor: Editor
     private let counts = Label()
     private var state = "" { didSet { if state != oldValue { showCounts() } } }
@@ -76,9 +77,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var saver: Timer?, pauser: Timer?
     /// Notes the app itself moves to the Trash, and how many went some other way.
     var thrown: Set<UInt32> = []
-    private var vanished = 0
+    private var vanished = 0, went = Date.distantPast
     /// Whether the window has no room for the notes beside the page, and whether they were folded for that.
     private(set) var tight = false
+    /// What the open note is tied to, whether the window is low, and whether the ties are shown there all the same.
+    private var ties: [List.Row] = [], low = false, untied = false
     private var folded = false, sideWide: CGFloat = 264
     private var asked: Set<String> = []
     var backup: Backup?
@@ -168,7 +171,6 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         chat.onAsk = { [weak self] in self?.ask($0) }
         chat.onOpen = { [weak self] in self?.open($0) }
         chat.onSee = { [weak self] in self?.see($0) }
-        chat.isOpen = { [weak self] in self?.now == $0 }
         list.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: list.contentView, queue: nil) { [weak self] _ in guard let self else { return }; sill.isHidden = !list.goesOn }
         chat.onLeave = { [weak self] in self.map { s in _ = s.window.makeFirstResponder(s.editor) } }
@@ -254,7 +256,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     private func placeSide(_ s: CGSize) {
         // In a low window the name is smaller, so that the notes have the room.
-        let low = s.height < 620
+        if low != (s.height < 620) { low.toggle(); showTies() }
         head.small = low
         let line: CGFloat = low ? 72 : 114
         head.frame = CGRect(x: 0, y: 0, width: min(s.width, 260), height: low ? 130 : 230)
@@ -265,7 +267,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         let k = hits == nil && now != nil && compare == nil ? kin.whole(max(low ? 124 : 76, room * (low ? 0.4 : 0.45))) : 0
         kin.isHidden = k == 0
         kin.frame = CGRect(x: 0, y: s.height - foot - k - 6, width: s.width, height: k)
-        let was = list.frame.height, h = min(list.height, max(0, room - k - 8))
+        let was = list.frame.height, h = min(list.height, list.whole(max(0, room - k - 8)))
         list.frame = CGRect(x: 0, y: top, width: s.width, height: h)
         if was != h, hits == nil { list.seeChosen() }
         sill.frame = CGRect(x: 0, y: list.frame.maxY - 26, width: s.width - 14, height: 26)
@@ -340,7 +342,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             guard let self else { return }
             shelf.change(put: texts.map { ($0.id, $0.file, $0.text.text) }, drop: gone) { self.learn($0) }
             backup?.touch()
+            // Files that go together come in more than one lot, and one that went long before is no part of it.
+            if !gone.isEmpty { if Date().timeIntervalSince(went) > 5 { vanished = 0 }; went = Date() }
             vanished = texts.isEmpty ? vanished + gone.filter { self.thrown.remove($0) == nil }.count : 0
+            // The others may go after the open one, and its message says how many there were.
+            defer { if !gone.isEmpty, !lost.isEmpty { askLost() } }
             for t in texts where t.id == now {
                 // It is being read, or it has come from iCloud just now and can be.
                 guard loaded else { if coming { bring(t.id) }; continue }
@@ -369,17 +375,29 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
 
     private func askLost() {
         guard let title = lost.last?.title else { return }
-        let all = lost, one = all.count == 1
-        strip.ask(.lost, one ? "\(title) was removed from the folder. Its words are still here." : "\(all.count) notes were removed from the folder: \(all.suffix(3).map(\.title).joined(separator: ", ")). Their words are still here.", [(one ? "save it again" : "save all \(all.count) again", { [weak self] in
+        let all = lost, one = all.count == 1, others = store.notes.isEmpty ? vanished - 1 : 0
+        mourn()
+        strip.ask(.lost, one ? others > 0 ? "\(title) and \(others) \(others == 1 ? "other note" : "other notes") were removed from the folder. Only the words of \(title) are still here." : "\(title) was removed from the folder. Its words are still here." : "\(all.count) notes were removed from the folder: \(all.suffix(3).map(\.title).joined(separator: ", ")). Their words are still here.", [(one ? others > 0 ? "save this one again" : "save it again" : "save all \(all.count) again", { [weak self] in
             guard let self else { return }
             lost = []
             for (k, n) in all.enumerated() { create(n.words, n.title) { [weak self] in if k == all.count - 1 { self?.open($0) } } }
         }), ("discard these words", { [weak self] in
             self?.lost = []
+            self?.mourn()
             // They are nowhere else, so the way back stands until it is waved off.
             self?.dropped += all
             self?.askDropped()
         })])
+    }
+
+    /// With no other note to show, the page shows the words that are left of the lost one. They are only read there.
+    private func mourn() {
+        guard now == nil else { return }
+        let words = store.notes.isEmpty ? lost.last?.words ?? "" : ""
+        guard editor.string != words else { return }
+        editor.open(words)
+        editor.isEditable = false
+        set()
     }
 
     private func askDropped() {
@@ -420,7 +438,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// What the list says and offers when there are no notes.
     private var none: [List.Row] {
         let words = vanished == 0 ? "No notes yet. Markdown files put in the folder show here as well."
-            : (vanished == 1 ? "The one note was" : "All \(vanished) notes were") + " removed from the folder" + (backup?.status.linked == true ? ". The backup still has \(vanished == 1 ? "it" : "them")." : ". Look in the Trash of this Mac for \(vanished == 1 ? "it" : "them").")
+            : (vanished == 1 ? "The one note was" : "All \(vanished) notes were") + " removed from the folder" + (backup?.status.linked == true ? ". The backup still has \(vanished == 1 ? "it" : "them")." : ". \(vanished == 1 ? "It" : "They") may be in the Trash of this Mac.")
         let trash = List.Row.act("open the trash", .skull) { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")) }
         return [.say(words)] + (vanished > 0 ? [trash] : []) + [.act("new note", .plus) { [weak self] in self?.newNote(nil) }, .act("show the folder", .dish) { [weak self] in self?.folder(nil) }]
     }
@@ -487,9 +505,23 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             if !k.links.isEmpty { rows.append(.head("leads to", k.links.count)); rows += k.links.map { .near($0, .chain, nil) } }
             if !k.related.isEmpty { rows.append(.head("related", k.related.count)); rows += k.related.map { .near($0, .spine, nil) } }
             if rows.isEmpty { rows = [.head("links", 0), .say("Type [[ to link another note. A title that stands in your text is linked by itself.")] }
-            kin.show(rows, chosen: nil)
+            ties = rows
+            showTies()
             side.needsLayout = true
         }
+    }
+
+    /// In a low window the links are one line until it is pressed, so that the notes have the room.
+    private func showTies() {
+        let n = ties.filter { if case .near(_, .chain, _) = $0 { return true }; return false }.count, more = ties.filter { $0.id != nil }.count - n
+        guard low, !untied else { kin.show(ties, chosen: nil); return }
+        let words = [n == 0 ? nil : n == 1 ? "1 link" : "\(n) links", more == 0 ? nil : "\(more) related"].compactMap { $0 }.joined(separator: ", ")
+        kin.show(words.isEmpty ? [] : [.act("show \(words)", .chain) { [weak self] in
+            guard let self else { return }
+            untied = true
+            showTies()
+            side.needsLayout = true
+        }], chosen: nil)
     }
 
     private func menu(for id: UInt32) -> NSMenu {
@@ -505,6 +537,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard id != now else { return }
         leave()
         now = id
+        untied = false
         // What is typed before the text is here would go into the note that was open.
         editor.isEditable = false
         listed()
@@ -564,7 +597,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         editor.open("")
         editor.isEditable = false
         // Nothing of it stays to be read, pressed or saved as a file.
-        kin.show([], chosen: nil)
+        ties = []
+        showTies()
         set()
         side.needsLayout = true
     }

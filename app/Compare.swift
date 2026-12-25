@@ -48,7 +48,9 @@ final class Compare: Pane {
     override func cancelOperation(_ s: Any?) { onClose?() }
 
     /// `from` and `to` are the same line when nothing changed there. With neither, `same` lines are left out.
-    struct Row: Equatable { var from: String?, to: String?, same: [String] = [] }
+    struct Row: Equatable { var from: String?, to: String?, same: [String] = []
+        var moved: Bool { from != to && !((from ?? "") + (to ?? "")).allSatisfy(\.isWhitespace) }
+    }
 
     static func rows(_ a: String, _ b: String) -> [Row] {
         let old = a.components(separatedBy: "\n"), new = b.components(separatedBy: "\n")
@@ -82,6 +84,13 @@ final class Compare: Pane {
             at = end
         }
         return out
+    }
+
+    /// How many lines a change touched. Lines that are only space do not count, and carry no sign either.
+    static func moved(_ a: String, _ b: String) -> String {
+        guard a.utf8.count + b.utf8.count < 40_000 else { return "" }
+        let r = rows(a, b).filter(\.moved), new = r.filter { $0.from == nil }.count, gone = r.filter { $0.to == nil }.count
+        return [(new, "added"), (r.count - new - gone, "changed"), (gone, "removed")].filter { $0.0 > 0 }.map { "\($0.0) \($0.0 == 1 ? "line" : "lines") \($0.1)" }.joined(separator: ", ")
     }
 
     private final class Rows: NSView {
@@ -120,7 +129,7 @@ final class Compare: Pane {
             for (i, r) in rows.enumerated() where tops[i + 1] > dirty.minY && tops[i] < dirty.maxY {
                 let y = tops[i], h = tops[i + 1] - y
                 if r.from == nil, r.to == nil { "\(r.same.count) lines are the same. Press to show them".ink(Ink.dim, Face.plain(12)).draw(at: CGPoint(x: 46, y: y + 4)); continue }
-                let moved = r.from != r.to
+                let moved = r.moved
                 for (s, x, sign) in [(r.from, CGFloat(28), "-"), (r.to, half + 12, "+")] {
                     guard let s else { continue }
                     if moved {

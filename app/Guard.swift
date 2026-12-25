@@ -86,8 +86,7 @@ extension App {
         editor.flag(open.map { editor.text.substring(with: $0.range) })
         guard let f = open.first else { strip.over(.secret); return }
         let words = editor.text.substring(with: f.range)
-        let why = backup?.status.linked == true ? " This note is not backed up until you decide." : ""
-        strip.ask(.secret, "\(Secrets.hint(words)) looks like a secret\(open.count > 1 ? ", and \(open.count - 1) more" : ""). Keep it in the Keychain of this Mac? The note then shows a name in its place.\(why)", [
+        strip.ask(.secret, "\(Secrets.hint(words)) looks like a secret\(open.count > 1 ? ", and \(open.count - 1) more" : ""). Keep it in the Keychain of this Mac, with only a name left in the note? Until you decide, the note goes to no backup and not to Claude. If it is not a secret, it may go to both.", [
             ("keep it in keychain", { [weak self] in
                 guard let self else { return }
                 // Where it was found, and not where the same letters are part of something else.
@@ -101,7 +100,12 @@ extension App {
                 strip.say("\(Secrets.hint(words)) counts as plain text from now on, for the backup and for Claude too.", ("undo", { [weak self] in Secrets.deny(words); self?.lookForSecrets(); self?.backup?.touch() }))
             }),
             // It is offered again when the app is opened the next time, and from the side when the backup is held up.
-            ("decide later", { [weak self] in self?.left.insert(words); self?.lookForSecrets() })])
+            ("decide later", { [weak self] in
+                guard let self else { return }
+                left.insert(words)
+                lookForSecrets()
+                strip.say("Until you decide, this note goes to no backup and not to Claude. Galley asks again the next time it starts.")
+            })])
     }
 
     @objc func hideSelection(_ s: Any?) {

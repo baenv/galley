@@ -3,7 +3,7 @@ import AppKit
 /// The colours of marrow, which Galley shares.
 enum Ink {
     static let ground = of(0x0A0A0A), wash = of(0x141312), field = of(0x171613), line = of(0x2A2A2A), edge = of(0x606060)
-    static let white = of(0xFFFFFF), body = of(0xE4E4E4), dim = of(0xB0B0B0), faint = of(0x929292)
+    static let white = of(0xFFFFFF), body = of(0xE4E4E4), dim = of(0xB0B0B0), faint = of(0x929292), off = of(0x7A7A7A)
     static let accent = of(0xDC1F3A), red = of(0xFF4057), stamp = of(0xE8324C), coral = of(0xF54860), rose = of(0xFF9AA8), deep = of(0xA31429), shine = of(0xFAF1EC), stain = of(0x3A0B13)
     private static func of(_ n: Int) -> NSColor { NSColor(srgbRed: CGFloat(n >> 16) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1) }
 }
@@ -21,10 +21,11 @@ enum Face {
 
 extension String {
     func ink(_ c: NSColor, _ f: NSFont) -> NSAttributedString { NSAttributedString(string: self, attributes: [.font: f, .foregroundColor: c]) }
-    /// For a name on one line: what does not fit is left out of its middle, as names that begin alike differ at the end.
+    /// For a name on one line: what does not fit is left out at its end, or in its middle when the end is a number, a
+    /// bracket or "copy", which is what tells it from others that begin alike.
     func name(_ c: NSColor, _ f: NSFont) -> NSAttributedString {
         let p = NSMutableParagraphStyle()
-        p.lineBreakMode = .byTruncatingMiddle
+        p.lineBreakMode = range(of: #"(\d|\)|copy)$"#, options: .regularExpression) == nil ? .byTruncatingTail : .byTruncatingMiddle
         return NSAttributedString(string: self, attributes: [.font: f, .foregroundColor: c, .paragraphStyle: p])
     }
 }
@@ -211,7 +212,7 @@ final class Press: NSControl {
             Stroke.stamp(words, at: CGPoint(x: 0, y: down ? 3 : 2), size: 12)
             return
         }
-        let colour = !isEnabled ? Ink.edge : lit ? Ink.red : hot ? Ink.white : kind == .main ? Ink.red : kind == .boxed ? Ink.body : Ink.dim
+        let colour = !isEnabled ? Ink.off : lit ? Ink.red : hot ? Ink.white : kind == .main ? Ink.red : kind == .boxed ? Ink.body : Ink.dim
         if framed {
             (!isEnabled ? Ink.line : hot ? Ink.dim : Ink.edge).setStroke()
             NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()

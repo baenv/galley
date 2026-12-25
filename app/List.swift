@@ -31,6 +31,8 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     private let table = Inner()
     private var chosen: UInt32?
     private var quiet = false
+    /// The heading of a long list, which stays when its rows move on under it.
+    private let cap = Cap()
     /// Whether a picked row stays picked, as in the list of notes.
     private let keeps: Bool
 
@@ -54,6 +56,7 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         table.setAccessibilityLabel(name)
         table.list = self
         documentView = table
+        addSubview(cap)
         drawsBackground = false
         hasVerticalScroller = true
         scrollerStyle = .overlay
@@ -61,6 +64,15 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         automaticallyAdjustsContentInsets = false
     }
     required init?(coder: NSCoder) { fatalError() }
+
+    override func reflectScrolledClipView(_ c: NSClipView) { super.reflectScrolledClipView(c); hat() }
+    override func tile() { super.tile(); hat() }
+    private func hat() {
+        cap.isHidden = !plain || contentView.bounds.minY <= 0
+        cap.frame = CGRect(x: 0, y: 0, width: contentView.frame.width, height: 34)
+        guard !cap.isHidden, case .head(let s, let n) = rows[0], cap.says != (s, n) else { return }
+        cap.says = (s, n)
+    }
 
     func show(_ r: [Row], chosen c: UInt32?) { put(Rows(r.count) { r[$0] }, c, c == nil ? nil : r.firstIndex { $0.id == c }, false) }
     /// A long list of notes, with the chosen one at a row that is known.
@@ -83,8 +95,17 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         quiet = false
     }
 
-    /// With a row to spare below, so that the chosen one does not stand where the list fades.
-    func seeChosen() { if let i = spot, i < table.numberOfRows { table.scrollToVisible(table.rect(ofRow: i).insetBy(dx: 0, dy: -20).intersection(table.bounds)) } }
+    /// With a row to spare below, so that the chosen one does not stand where the list fades. A long list stops at whole rows.
+    func seeChosen() {
+        if plain, let i = spot {
+            let fit = max(1, Int((contentView.bounds.height - 34) / 30)), was = Int((contentView.bounds.minY / 30).rounded())
+            let first = max(0, min(max(min(was, i - 1), i + 1 - fit), rows.count - 1 - fit))
+            contentView.scroll(to: CGPoint(x: 0, y: CGFloat(first) * 30))
+            reflectScrolledClipView(contentView)
+            return
+        }
+        if let i = spot, i < table.numberOfRows { table.scrollToVisible(table.rect(ofRow: i).insetBy(dx: 0, dy: -20).intersection(table.bounds)) }
+    }
     /// Whether there is more below.
     var goesOn: Bool { contentView.bounds.maxY < table.frame.height - 1 }
     func focus() { window?.makeFirstResponder(table) }
@@ -131,6 +152,23 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
     }
     fileprivate func enter() { if table.selectedRow >= 0, let id = rows[table.selectedRow].id { onPick?(id) } }
 
+    private final class Cap: NSView {
+        var says = ("", 0) { didSet { needsDisplay = true } }
+        override var isFlipped: Bool { true }
+        override func draw(_ dirty: NSRect) {
+            Ink.ground.setFill(); bounds.fill()
+            List.head(says.0, says.1)
+            Ink.line.setFill(); CGRect(x: 20, y: bounds.height - 1, width: bounds.width - 36, height: 1).fill()
+        }
+        override func mouseDown(with e: NSEvent) {}
+    }
+
+    fileprivate static func head(_ s: String, _ n: Int) {
+        let t = s.uppercased().ink(Ink.white, Face.cond(14))
+        t.draw(at: CGPoint(x: 20, y: 11))
+        if n >= 0 { "[\(n)]".ink(Ink.faint, Face.plain(12)).draw(at: CGPoint(x: 28 + t.size().width, y: 12)) }
+    }
+
     private final class Bare: NSTableRowView { override func drawBackground(in r: NSRect) {}; override func drawSelection(in r: NSRect) {} }
 
     private final class Inner: NSTableView {
@@ -173,13 +211,10 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         override func draw(_ dirty: NSRect) {
             let w = bounds.width, left: CGFloat = 32, right: CGFloat = 16
             let cut = NSString.DrawingOptions([.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-            if chosen { Ink.wash.setFill(); bounds.fill(); point() }
+            if chosen { Ink.line.setFill(); bounds.fill(); point() }
             let ink = chosen || near ? Ink.white : Ink.dim
             switch row {
-            case .head(let s, let n):
-                let t = s.uppercased().ink(Ink.white, Face.cond(14))
-                t.draw(at: CGPoint(x: 20, y: 11))
-                if n >= 0 { "[\(n)]".ink(Ink.faint, Face.plain(12)).draw(at: CGPoint(x: 28 + t.size().width, y: 12)) }
+            case .head(let s, let n): List.head(s, n)
             case .note(_, let title, let when, let far):
                 let t = when.ink(far ? Ink.red : Ink.faint, Face.plain(11)), tw = t.size().width
                 t.draw(at: CGPoint(x: w - right - tw, y: 9))

@@ -74,7 +74,8 @@ final class Strip: NSView {
         subviews.forEach { $0.removeFromSuperview() }
         acts = []
         if let n = note {
-            acts = n.acts.indices.map { k in Press(n.acts[k].words, nil, k == 0 ? .main : .boxed) { [weak self] in self?.press(n, k) } }
+            // Red is the answer to a question. A way back is only there, and throwing words away does not call for a press.
+            acts = n.acts.indices.map { k in Press(n.acts[k].words, nil, told != nil || n.about == .dropped ? .boxed : k == 0 ? .main : n.about == .lost ? .quiet : .boxed) { [weak self] in self?.press(n, k) } }
             acts.forEach(addSubview)
             if told != nil { addSubview(shut) }
         } else if idea != nil { addSubview(use); addSubview(leave) }
@@ -87,10 +88,10 @@ final class Strip: NSView {
     private var wide: CGFloat { superview?.bounds.width ?? bounds.width }
     private var cross: CGFloat { told == nil ? 0 : 32 }
     private var held: CGFloat { acts.reduce(0) { $0 + $1.intrinsicContentSize.width + 10 } }
-    /// The buttons go below the words when they would leave those too little room.
-    private var below: Bool { !acts.isEmpty && wide - 52 - 24 - cross - held < 260 }
+    /// The buttons go below the words when they would leave those too little room, or more than three lines.
+    private var below: Bool { !acts.isEmpty && (wide - 52 - 24 - cross - held < 260 || note.map { tall($0.words, wide - 52 - 24 - cross - held - 6) > 48 } ?? false) }
     private var room: CGFloat { max(120, wide - 52 - 24 - cross - (below ? 0 : held + 6)) }
-    private func tall(_ s: String) -> CGFloat { ceil(words(s).boundingRect(with: CGSize(width: room, height: 400), options: .usesLineFragmentOrigin).height) }
+    private func tall(_ s: String, _ w: CGFloat? = nil) -> CGFloat { ceil(words(s).boundingRect(with: CGSize(width: w ?? room, height: 400), options: .usesLineFragmentOrigin).height) }
     private func words(_ s: String) -> NSAttributedString { s.ink(Ink.body, Face.plain(12)) }
     var wanted: CGFloat {
         if let n = note { return max(52, tall(n.words) + 30 + (below ? 38 : 0)) }

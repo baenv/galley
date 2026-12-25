@@ -184,7 +184,7 @@ board.releaseGlobally()
 // Asking
 
 let t0 = ask("format all notes")
-check(t0.answer.contains("Every word is as"), "format all notes", t0.answer)
+check(t0.answer.contains("every word is as"), "format all notes", t0.answer)
 wait(0.2)
 for u in samples { let n = Store.stem(u); check(file(n) == (try? String(contentsOf: u, encoding: .utf8)), "a note with its marks is left alone: \(n)") }
 check(file("Heat ideas")?.hasPrefix("# Heat ideas\n") ?? false, "a rough one gets them", file("Heat ideas") ?? "")
@@ -207,9 +207,11 @@ check(whole.contains("insulation") && whole.contains("Separating the variables")
 check(whole.components(separatedBy: "## The Heat Equation").count == 2, "a copy is in it once")
 picture("combine")
 check(until { t2.stage == .done && !t2.asks } && t2.choices[0].options[0].words == "keep them" && t2.choices[0].options[1].words.contains("trash"), "keeping the old notes comes first", t2.choices.map(\.options))
+check(t2.left == 1 && !t2.waits, "a question that is left is not called done")
 pick(t2, 0, [1])
 check(until { t2.answer.contains("Trash") } && !files().contains("Heat ideas") && files().contains("Notes about heat"), "the old ones go to the Trash", files())
 check(undo(t2) == "", "undo of combine")
+check(t2.left == 0, "and nothing is asked about it any more")
 check(until { files() == before } && app.now == id("Meeting"), "all of them are back, and the note that was open is open", (files(), app.now ?? 0))
 
 let t12 = ask("combine my notes about heat")
@@ -226,6 +228,7 @@ check(until { files() == before }, "it can be thrown away by hand", files()); t1
 open("Meeting")
 
 let t3 = ask("find duplicates")
+check(t3.left > 0 && t3.choices[0].picked == [0] && t3.choices[0].go(1) == "move 1 note to the trash", "one duplicate is ticked, and the button says how much goes", t3.choices[0].picked)
 t3.choices[0].options[0].see?()
 check(app.compare != nil, "two notes can be seen side by side before one goes")
 app.compare?.onClose?()
@@ -259,8 +262,13 @@ until { app.hasClaude }
 let t6 = ask("write a summary of heat")
 let all6 = app.store.notes.count, c6 = t6.choices[0], near6 = c6.options.count - 1
 check(t6.waits && c6.many && near6 > 0 && c6.picked == Set(0..<near6) && c6.options.last!.words == "the other \(all6 - near6) notes" && c6.options.contains { $0.words.hasPrefix("The Heat Equation") }, "the notes it is about are ticked, and the rest are there to be ticked", c6.options)
-check(c6.go(near6) == "send \(near6) note\(near6 == 1 ? "" : "s"), this once" && c6.also.map(\.words) == ["don't send", "always send all, without asking"], "it says how many go, and the widest yes stands last", (c6.go(near6), c6.also.map(\.words)))
+check(c6.go(near6) == "send \(near6) note\(near6 == 1 ? "" : "s"), this once" && c6.also.map(\.words) == ["don't send", "always send all"], "it says how many go, and the widest yes stands last", (c6.go(near6), c6.also.map(\.words)))
 check(!FileManager.default.fileExists(atPath: saw.path), "nothing leaves before it is allowed", t6.answer)
+let said6 = t6.answer
+t6.choices[0].sent = true; c6.also[1].does()
+check(!app.mayClaude && t6.waits && t6.choices[0].question.contains("all \(all6) notes") && !FileManager.default.fileExists(atPath: saw.path), "always is asked about once more, with how many go", t6.choices.map(\.question))
+pick(t6, 0, [0])
+check(t6.waits && t6.answer == said6 && t6.choices[0].many && t6.choices[0].picked == Set(0..<near6) && !app.mayClaude, "and going back brings the first question back as it was", (t6.answer, t6.choices[0].picked))
 t6.choices[0].sent = true; c6.also[0].does()
 check(t6.answer == "Nothing was sent." && !FileManager.default.fileExists(atPath: saw.path), "no means no", t6.answer)
 let t7 = ask("write a summary of heat")
@@ -635,6 +643,36 @@ check(app.make.frame.minY == app.search.frame.minY && app.make.frame.height == a
 let sum = files().count
 app.newNote(nil); _ = app.make.accessibilityPerformPress(); type("Begun at the plus")
 check(until { files().count == sum + 1 }, "the plus starts a note", files())
+
+check(Compare.moved("a\nb", "a\n\nb\nc") == "1 line added" && Compare.rows("a", "a\n\nc").filter(\.moved).count == 1, "an empty line is no change, in the count and side by side", Compare.moved("a\nb", "a\n\nb\nc"))
+let keys = root.appendingPathComponent("keys")
+try disk.createDirectory(at: keys, withIntermediateDirectories: true)
+check(Setup.key(in: keys) == nil && Setup.key(in: root.appendingPathComponent("none")) == nil, "without a key it says none was found")
+for n in ["id_rsa", "a.pub", "id_ed25519", "id_ed25519.pub", "id_ed25519-cert.pub"] { try "x".write(to: keys.appendingPathComponent(n), atomically: true, encoding: .utf8) }
+check(Setup.key(in: keys)?.lastPathComponent == "id_ed25519.pub", "only a public key is taken, the usual one first")
+
+app.endCompare()
+let size = app.window.frame
+app.window.setContentSize(NSSize(width: 1160, height: 480)); app.window.layoutIfNeeded(); wait(0.2)
+for id in app.store.order() {
+    app.open(id); until { page.isEditable }; app.window.layoutIfNeeded()
+    let y = app.list.contentView.bounds.minY, h = app.list.contentView.bounds.height, at = 34 + 30 * CGFloat(app.store.order().firstIndex(of: id)!)
+    if y.truncatingRemainder(dividingBy: 30) != 0 || at < y + 34 || at + 30 > y + h || (h - 34).truncatingRemainder(dividingBy: 30) != 0 { check(false, "in a low window the list shows whole rows, with the open note among them", (id, y, h, at)) }
+}
+app.window.setFrame(size, display: true)
+
+// Every note goes at once
+
+open("Lost one"); let was18 = app.store.notes.count
+for u in try disk.contentsOfDirectory(at: notes, includingPropertiesForKeys: nil) where u.pathExtension == "md" { try disk.removeItem(at: u) }
+check(until { app.store.notes.isEmpty && app.strip.says?.contains("Only the words of Lost one") ?? false } && app.strip.says!.contains("\(was18 - 1) other"), "it says how many went, and whose words are left", app.strip.says ?? "")
+check(page.string.contains("First words.") && !page.isEditable && app.now == nil, "and the words are on the page to be read", page.string)
+press("discard these words")
+check(page.string.isEmpty, "discarded, they leave the page", page.string)
+press("undo")
+check(page.string.contains("First words."), "and an undo brings them back")
+press("save this one again")
+check(until { files() == ["Lost one"] && app.now == id("Lost one") && page.isEditable && page.string.contains("First words.") }, "saved, it is a note again", files())
 
 // Quitting
 

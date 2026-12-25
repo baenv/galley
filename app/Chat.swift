@@ -9,6 +9,8 @@ final class Talk {
     struct Choice { let question: String; var options: [Option], many = false, go: (Int) -> String = { _ in "" }, picked: Set<Int> = [], sent = false
         /// Ways out that need no ticks, as buttons after the one that sends them.
         var also: [(words: String, tip: String, does: () -> Void)] = []
+        /// Whether it is about what was just done: then it is no less done when nobody answers, and it goes with an undo.
+        var after = false
         let then: ([Int]) -> Void
     }
     struct Row { let id: UInt32, title: String, why: String? }
@@ -29,6 +31,10 @@ final class Talk {
     /// Whether nothing has been done yet, because a question comes first.
     var waits: Bool { stage == .done && asks && choices.contains { !$0.sent } }
     var asks = false
+    /// How many questions nobody answered yet.
+    var left: Int { stage == .done ? choices.filter { !$0.sent }.count : 0 }
+    /// After an undo there is nothing to ask about what was done.
+    func undone() { diffs = []; choices.removeAll { $0.after && !$0.sent } }
     var diffs: [Diff] = []
     var stop: (() -> Void)?
     /// Takes back what was done; tells what it could not take back.
@@ -47,8 +53,6 @@ final class Chat: Pane {
     var onAsk: ((String) -> Void)?, onOpen: ((UInt32) -> Void)?
     var onSize: (() -> Void)?, onLeave: (() -> Void)?
     var onSee: ((Talk.Diff) -> Void)?
-    /// Whether a note is the one on the page.
-    var isOpen: (UInt32) -> Bool = { _ in false }
     /// Where the text of the page starts and how wide it is: the box stands on the same edges.
     var column: (x: CGFloat, width: CGFloat) = (28, 400) { didSet { if column != oldValue { needsLayout = true } } }
     let box = Box("ask about your notes", hint: "⌘K", icon: .voice)
@@ -67,7 +71,7 @@ final class Chat: Pane {
         scroll.scrollerStyle = .overlay
         scroll.scrollerKnobStyle = .light
         for v in [box, fold, scroll] { addSubview(v) }
-        box.holders = ["ask: format, combine, find duplicates, or anything about your notes", "format, combine, or ask about your notes", "ask about your notes"]
+        box.holders = ["ask: format, combine, find duplicates, or anything about your notes", "format, combine, or ask about your notes", "format, combine, or ask", "ask about your notes"]
         box.onEnter = { [weak self] in
             guard let self else { return }
             let w = box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -113,7 +117,6 @@ final class Chat: Pane {
         v.onOpen = { [weak self] in self?.onOpen?($0) }
         v.onChange = { [weak self] in self?.show(t) }
         v.onSee = { [weak self] in self?.onSee?($0) }
-        v.isOpen = { [weak self] in self?.isOpen($0) ?? false }
         views.append(v)
         if views.count > 30 { views.removeFirst().removeFromSuperview(); talks.removeFirst() }
         list.addSubview(v)
@@ -143,7 +146,6 @@ final class Chat: Pane {
 private final class TalkView: NSView {
     let talk: Talk
     var onOpen: ((UInt32) -> Void)?, onChange: (() -> Void)?, onSee: ((Talk.Diff) -> Void)?
-    var isOpen: (UInt32) -> Bool = { _ in false }
     /// Whether it is the newest. The others show one line, until they are pressed.
     var last = true
     private var wanted = false
@@ -188,9 +190,10 @@ private final class TalkView: NSView {
 
     private func more() {
         if !talk.answer.isEmpty { text(talk.answer, talk.stage == .failed ? Ink.rose : Ink.body, Face.plain(13)) }
-        for r in talk.rows { let p = Line(r.title, r.why, .page) { [weak self] in self?.onOpen?(r.id) }; parts.append((p, p.high)) }
-        for d in talk.diffs.prefix(6) { let p = Line(d.title, d.was.isEmpty ? isOpen(d.id) ? "new, open now" : "new, press to open it" : d.said + "press to see what changed", d.was.isEmpty ? .plus : .eye) { [weak self] in d.was.isEmpty ? self?.onOpen?(d.id) : self?.onSee?(d) }; parts.append((p, p.high)) }
+        for d in talk.diffs.prefix(6) { let p = Line(d.title, d.was.isEmpty ? "new note, press to see it" : d.said + (d.said.isEmpty ? "" : ", ") + "press to see what changed", d.was.isEmpty ? .plus : .eye) { [weak self] in d.was.isEmpty ? self?.onOpen?(d.id) : self?.onSee?(d) }; parts.append((p, p.high)) }
         if talk.diffs.count > 6 { text("and \(talk.diffs.count - 6) more", Ink.dim, Face.plain(12)) }
+        // What it was made from comes after what was made.
+        for r in talk.rows { let p = Line(r.title, r.why, .page) { [weak self] in self?.onOpen?(r.id) }; parts.append((p, p.high)) }
         for (i, c) in talk.choices.enumerated() { choice(i, c) }
     }
 
@@ -215,7 +218,7 @@ private final class TalkView: NSView {
             parts.append((h, h.high))
             return
         }
-        let all = c.options.enumerated().map { k, o in Press(o.words, nil, k == 0 ? .main : .boxed, tip: o.why) { [weak self] in if let f = o.see { f() } else { self?.pick(i, k) } } }
+        let all = c.options.enumerated().map { k, o in Press(o.words, nil, k == 0 && talk.asks ? .main : .boxed, tip: o.why) { [weak self] in if let f = o.see { f() } else { self?.pick(i, k) } } }
         let h = Hold(all)
         parts.append((h, h.high))
     }
@@ -248,7 +251,7 @@ private final class TalkView: NSView {
         talk.undo = nil
         undo { [weak self] left in
             guard let self else { return }
-            talk.diffs = []
+            talk.undone()
             talk.answer += (talk.answer.isEmpty ? "" : "\n\n") + (left.isEmpty ? "Undone." : left)
             onChange?()
         }
@@ -307,12 +310,16 @@ private final class TalkView: NSView {
         private var words: String {
             switch talk.stage {
             case .working: let n = Int(Date().timeIntervalSince(talk.began)); return talk.step + (n < 2 ? "" : n < 60 ? ", \(n) s" : ", \(n / 60) min \(n % 60) s")
-            case .done: return talk.waits ? "nothing done yet, this needs your answer" : "done"
+            case .done:
+                let n = talk.left, idle = talk.undo == nil && talk.diffs.isEmpty
+                if n == 0 { return "done" }
+                if asked != nil { return idle ? "not answered" : "\(n) \(n == 1 ? "question" : "questions") not answered" }
+                return talk.waits ? "nothing done yet, this needs your answer" : idle ? "waiting for your answer" : "done, and \(n == 1 ? "a question is" : "\(n) questions are") left"
             case .failed: return "didn't work"
             case .stopped: return "stopped"
             }
         }
-        private var state: NSAttributedString { words.ink(talk.stage == .failed ? Ink.rose : talk.stage == .working || talk.waits ? Ink.body : Ink.dim, Face.plain(12)) }
+        private var state: NSAttributedString { words.ink(talk.stage == .failed ? Ink.rose : talk.stage == .working || talk.left > 0 ? Ink.body : Ink.dim, Face.plain(12)) }
         private var head: CGFloat { asked.map { min(bounds.width - 26 - state.size().width - 24 - room, $0.ink(Ink.dim, Face.plain(13)).size().width) + 14 } ?? 0 }
         /// Where its words end.
         var end: CGFloat { min(26 + head + ceil(state.size().width), bounds.width - room + 16) }
