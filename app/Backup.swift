@@ -34,7 +34,10 @@ final class Backup {
 
     /// The first backup can be stopped from the main thread while git is at work on the queue.
     private let latch = NSLock()
-    private var linking = false, halted = false, live: Process?
+    /// `linking` from the press on, `mine` while what git does may be stopped for it.
+    private var linking = false, halted = false, mine = false, live: Process?
+    /// Only on the queue: whether notes from the repository were put in the folder, and whether any may have gone there.
+    private var came = false, went = false
 
     static let most = 95 << 20
 
@@ -83,12 +86,17 @@ final class Backup {
         latch.lock(); linking = true; halted = false; latch.unlock()
         let a = address.trimmingCharacters(in: .whitespacesAndNewlines)
         work.async {
-            let was = self.address()
-            var why: String?
+            var was: String?, head: String?, changed = false, why: String?
+            (self.came, self.went) = (false, false)
             do {
+                // Another round may have been under way until now. Only from here on it is this one that is stopped.
+                was = try self.origin()
+                try self.stoppable(true)
                 guard !a.isEmpty, !a.hasPrefix("-") else { throw Failed(why: "That is no address of a repository.") }
                 if a.range(of: #"://[^/@]*:[^/@]*@"#, options: .regularExpression) != nil { throw Failed(why: "The address holds a password. Use the SSH address of the repository.") }
                 try self.found()
+                head = try self.git(["rev-parse", "HEAD"]).line
+                changed = true
                 _ = try? self.git(["remote", "remove", "origin"])
                 try self.git(["remote", "add", "origin", a])
                 self.checked = nil
@@ -100,12 +108,18 @@ final class Backup {
                 self.latch.lock()
                 if self.halted { why = "Stopped. This repository is not used." }
                 // What was there before is put back, and that is not to be stopped.
-                self.linking = false
+                (self.linking, self.mine) = (false, false)
                 self.latch.unlock()
-                _ = try? self.git(["remote", "remove", "origin"])
-                if let was { _ = try? self.git(["remote", "add", "origin", was]) }
+                if changed {
+                    _ = try? self.git(["remote", "remove", "origin"])
+                    if let was { _ = try? self.git(["remote", "add", "origin", was]) }
+                    // The next repository does not get the history of this one.
+                    if let head { _ = try? self.git(["update-ref", "HEAD", head]) }
+                }
+                if self.came { why! += " The notes that were in it are in your folder now, and stay there." }
+                if self.went { why! += " Some of your notes may have reached it already." }
             }
-            self.latch.lock(); self.linking = false; self.latch.unlock()
+            self.latch.lock(); (self.linking, self.mine) = (false, false); self.latch.unlock()
             self.tell()
             DispatchQueue.main.async { then(why) }
         }
@@ -116,7 +130,15 @@ final class Backup {
         latch.lock(); defer { latch.unlock() }
         guard linking else { return }
         halted = true
-        live?.terminate()
+        if mine { live?.terminate() }
+    }
+
+    /// Whether git may be stopped for the first backup from now on. Throws when that was asked for already.
+    private func stoppable(_ yes: Bool) throws {
+        latch.lock(); defer { latch.unlock() }
+        guard linking else { return }
+        if halted { throw Failed(why: "Stopped.") }
+        mine = yes
     }
 
     /// As the app quits: commits, and leaves the push to go on by itself.
@@ -160,6 +182,14 @@ final class Backup {
     }
     private static let pictures: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "tif", "tiff", "bmp", "svg", "pdf"]
     private static func isNote(_ path: String) -> Bool { !path.contains("/") && Store.kinds.contains((path as NSString).pathExtension.lowercased()) }
+
+    /// The same, but says so when git could not tell.
+    private func origin() throws -> String? {
+        guard FileManager.default.fileExists(atPath: home.path) else { return nil }
+        let (code, out, err) = try run(["config", "--get", "remote.origin.url"])
+        guard code < 2 else { throw Failed(why: Backup.plain(err, "config")) }
+        return code == 0 ? out.line : nil
+    }
 
     private func address() -> String? { (try? git(["config", "--get", "remote.origin.url"])).map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .newlines) } }
 
@@ -236,7 +266,10 @@ final class Backup {
     /// Commits, takes in what others pushed, and pushes.
     private func exchange() throws {
         try record()
-        guard let a = address() else { return }
+        guard let a = try origin() else {
+            if here.linked { throw Failed(why: "The address of the repository is lost, so nothing is backed up. Set up the backup again.") }
+            return
+        }
         if try Backup.isOpen(a) { throw Failed(why: "The repository can be read by anybody, so nothing is sent. Make it private on GitHub.") }
         checked = Date()
         for turn in 0..<3 {
@@ -246,6 +279,7 @@ final class Backup {
             }
             else { _ = try? git(["update-ref", "-d", "refs/remotes/origin/main"]) }
             guard try ahead() else { break }
+            went = true
             do { try git(["push", "-q", "origin", "HEAD:refs/heads/main"], limit: 600); try git(["update-ref", "refs/remotes/origin/main", "HEAD"]); break }
             catch { if turn == 2 { throw error } }
         }
@@ -355,8 +389,12 @@ final class Backup {
             func blob(_ oid: String) throws -> Data? { oid.allSatisfy { $0 == "0" } ? nil : try git(["cat-file", "blob", oid]) }
             changes.append(Store.Change(path: path, old: try blob(p[2]), new: try blob(p[3])))
         }
+        // The files and the history go together, so nothing stops this halfway.
+        try stoppable(false)
+        came = !changes.isEmpty
         guard take(changes) else { throw Failed(why: "Notes from another Mac could not be written to the folder.") }
         try git(["update-ref", "HEAD", to])
+        try stoppable(true)
     }
 
     /// A free name for the other version of a file.
@@ -420,7 +458,7 @@ final class Backup {
         p.standardInput = input == nil ? FileHandle.nullDevice : into
         do {
             latch.lock(); defer { latch.unlock() }
-            if linking && halted { throw Failed(why: "Stopped.") }
+            if mine && halted { throw Failed(why: "Stopped.") }
             do { try p.run() } catch { throw Failed(why: "git could not be started: \(error.localizedDescription)") }
             live = p
         }

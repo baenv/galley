@@ -46,7 +46,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// Requests that are with Claude, by the folder of copies each works in.
     var running: [URL: Claude] = [:]
     /// Notes whose files went away while they were open, until somebody said what is to become of their words.
-    private var lost: [(title: String, words: String)] = []
+    private var lost: [(title: String, words: String)] = [], dropped: [(title: String, words: String)] = []
     /// Tells that a note could not be saved as the app quits, and answers whether to stay.
     var stays: (String) -> Bool = { why in
         let q = NSAlert()
@@ -376,8 +376,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             for (k, n) in all.enumerated() { create(n.words, n.title) { [weak self] in if k == all.count - 1 { self?.open($0) } } }
         }), ("discard these words", { [weak self] in
             self?.lost = []
-            self?.strip.say("The words of \(one ? title : "\(all.count) notes") are gone.", ("undo", { [weak self] in guard let self else { return }; lost = all + lost; askLost() }))
+            // They are nowhere else, so the way back stands until it is waved off.
+            self?.dropped += all
+            self?.askDropped()
         })])
+    }
+
+    private func askDropped() {
+        guard let title = dropped.last?.title else { return }
+        let all = dropped
+        strip.ask(.dropped, "The words of \(all.count == 1 ? title : "\(all.count) notes") are discarded.", [("undo", { [weak self] in guard let self else { return }; dropped = []; lost = all + lost; askLost() }), ("ok", { [weak self] in self?.dropped = [] })])
     }
 
     // MARK: The list
@@ -689,7 +697,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             teller = nil
             if fetch() { set() } else { count() }
             // A note without a title goes by its first words, and those may be new.
-            if let id = now, let n = store.notes[id], hits == nil, titles[id]?.title == nil || Store.isUntitled(titles[id]!.title), entry(n) != goesBy { goesBy = entry(n); listed() }
+            if let id = now, let n = store.notes[id], hits == nil, titles[id]?.title == nil || Store.isUntitled(titles[id]!.title), "\(id) \(entry(n))" != goesBy { goesBy = "\(id) \(entry(n))"; listed() }
         }
     }
 

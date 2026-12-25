@@ -135,6 +135,28 @@ for f in b.files where f != "images" { b.drop(f) }
 b.sync()
 check(b.backup.status.problem?.contains("All notes are gone") == true && !list().isEmpty, "an empty folder does not empty the backup", b.backup.status)
 
+// A second address that is given up again
+
+a.backup.sync(); ended = nil
+a.backup.link("/nowhere/else.git") { ended = .some($0) }
+a.backup.halt()
+wait { ended != nil }
+let home = "--git-dir=\(root.path)/a.git"
+check(ended! != nil && a.backup.status.linked && git(home, "config", "--get", "remote.origin.url") == far + "\n", "a repository in use stays when another is given up", (ended!, git(home, "remote", "-v")))
+check(a.link("/nowhere/else.git") != nil && git(home, "config", "--get", "remote.origin.url") == far + "\n", "and when another cannot be used")
+a.put("After.md", "after\n"); a.sync()
+check(pushed("After.md") == "after\n" && a.backup.status.problem == nil, "and the backup goes on there", a.backup.status)
+git(home, "remote", "remove", "origin"); a.sync()
+check(a.backup.status.problem?.contains("address") == true, "a lost address is told", a.backup.status)
+let shut = root.appendingPathComponent("shut.git"), d = Mac("d")
+git("clone", "-q", "--bare", far, shut.path)
+try "#!/bin/sh\nexit 1\n".write(to: shut.appendingPathComponent("hooks/pre-receive"), atomically: true, encoding: .utf8)
+try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shut.appendingPathComponent("hooks/pre-receive").path)
+d.put("Own.md", "own\n")
+let no = d.link(shut.path)
+check(no?.contains("are in your folder now") == true && d.text("Own.md") == "own\n" && d.text("After.md") == "after\n", "what came from a repository that is not used is told", (no as Any, d.files))
+check(!git("--git-dir=\(root.path)/d.git", "ls-tree", "-r", "--name-only", "HEAD").contains("After"), "and its history is left")
+
 // Repositories that will not do
 
 let code = root.appendingPathComponent("code"), bare = root.appendingPathComponent("code.git").path

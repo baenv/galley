@@ -136,7 +136,8 @@ extension App {
         t.answer = answer
         t.stage = .done
         t.stop = nil
-        t.diffs = d.edits.map { Talk.Diff(id: $0.id, title: name($0.id), was: $0.was, to: $0.to, said: App.moved($0)) } + d.made.map { Talk.Diff(id: $0.id, title: name($0.id), was: "", to: $0.text) }
+        t.diffs = d.edits.enumerated().map { k, e in Talk.Diff(id: e.id, title: name(e.id), was: e.was, to: e.to, said: k < 6 ? App.moved(e) : "") } + d.made.map { Talk.Diff(id: $0.id, title: name($0.id), was: "", to: $0.text) }
+        t.used?.formUnion(d.made.map(\.id))
         // Formatting may have given it a title.
         if t.on != nil, let d = t.diffs.first { t.on = d.title }
         t.undoes = what.isEmpty ? "undo" : "undo \(what)"
@@ -406,19 +407,19 @@ extension App {
             let one = near.filter(sent.contains).prefix(8), rest = sent.subtracting(one).sorted { (when($0), $0) > (when($1), $1) }
             var options = one.map { Talk.Option(words: self.name($0)) }
             let names = rest.prefix(5).map(name).joined(separator: ", ") + (rest.count > 5 ? " and \(rest.count - 5) more" : "")
-            if !rest.isEmpty { options.append(.init(words: one.isEmpty ? "all \(count(rest.count))" : "the other \(count(rest.count))", why: names)) }
+            if !rest.isEmpty { options.append(.init(words: near.isEmpty ? "all \(count(rest.count))" : "the other \(count(rest.count))", why: names)) }
             func chosen(_ k: [Int]) -> Set<UInt32> { Set(k.flatMap { $0 < one.count ? [one[one.startIndex + $0]] : rest }) }
             guard !options.isEmpty else { finish(t, "There is no note that could be sent: each seems to hold a secret."); return }
             t.asks = true
             t.choices = [Talk.Choice(question: "Which notes may Claude read for this?", options: options, many: true,
-                                     go: { _ in "" }, picked: one.isEmpty ? [0] : Set(one.indices.map { $0 - one.startIndex }),
+                                     go: { _ in "" }, picked: !near.isEmpty && one.isEmpty ? [] : one.isEmpty ? [0] : Set(one.indices.map { $0 - one.startIndex }),
                                      also: [("don't send", "Nothing leaves this Mac", { [weak self] in self?.finish(t, "Nothing was sent.") }),
                                             ("always send all, without asking", "You can take this back in the Galley menu", { [weak self] in self?.mayClaude = true; self?.begin(t); self?.send(t) })]) { [weak self] picked in
                 self?.begin(t)
                 self?.send(t, only: chosen(picked))
             }]
             t.choices[0].go = { [weak t] n in n == 0 ? "tick what to send" : "send \(self.count(chosen(Array(t?.choices.first?.picked ?? [])).count)), this once" }
-            finish(t, "Galley cannot do this one by itself. The text of the notes goes to Anthropic through Claude Code, on your own Claude account." + (held.isEmpty ? "" : " \(count(held.count)) that \(held.count == 1 ? "seems" : "seem") to hold a secret \(held.count == 1 ? "stays" : "stay") here: \(held.prefix(3).map(name).joined(separator: ", "))\(held.count > 3 ? " and \(held.count - 3) more" : "").") + " What Claude changes can be undone. Always sending can be taken back in the Galley menu.")
+            finish(t, "Galley cannot do this one by itself. The text of the notes goes to Anthropic through Claude Code, on your own Claude account." + (held.isEmpty ? "" : " \(count(held.count)) that \(held.count == 1 ? "seems" : "seem") to hold a secret \(held.count == 1 ? "stays" : "stay") here: \(held.prefix(3).map(name).joined(separator: ", "))\(held.count > 3 ? " and \(held.count - 3) more" : "").") + (!near.isEmpty && one.isEmpty ? " What this is about is only in notes that stay here, so nothing is ticked." : "") + " What Claude changes can be undone. Always sending can be taken back in the Galley menu.")
         } }
     }
 
@@ -426,7 +427,7 @@ extension App {
     /// "about", "of" or "on". None when that cannot be told.
     private func topic(of t: Talk, then: @escaping ([UInt32]) -> Void) {
         let words = t.words.trimmingCharacters(in: CharacterSet(charactersIn: " .?!"))
-        if let id = now, words.range(of: #"(?i)\bthis( note| page)?\b"#, options: .regularExpression) != nil { then([id]); return }
+        if let id = now, words.range(of: #"(?i)\bthis( note\b| page\b|$)"#, options: .regularExpression) != nil { then([id]); return }
         guard let r = words.range(of: #"(?i)\b(?:about|of|on|regarding)\s+(?:my |the |our )?(?:notes? (?:about|on) )?"#, options: .regularExpression), r.upperBound < words.endIndex else { then([]); return }
         let about = String(words[r.upperBound...])
         shelf.wish("find notes about \(about)", now: now ?? 0) { w in then(["all", "this"].contains(w.about) ? [] : w.notes.map(\.id)) }
@@ -435,12 +436,14 @@ extension App {
     /// Whether a note stays on this Mac, because of what looks like a secret in it.
     static func hidden(_ name: String, _ text: String) -> Bool { Secrets.named(name) || !Secrets.find(text).isEmpty }
 
-    /// What Claude may hear of earlier requests: nothing that still waits for a yes, nothing that names a note that is
-    /// not sent, and nothing that seems to hold a secret.
-    private func earlier(_ t: Talk, _ copies: [UInt32: Store.Copy]) -> String {
-        let held = store.notes.values.filter { copies[$0.id] == nil && !$0.pending }.flatMap { [$0.name, name($0.id)] }.filter { !$0.isEmpty }
-        return chat.talks.filter { $0 !== t && !$0.answer.isEmpty && !$0.waits }.suffix(4).map { "They asked: \($0.words)\nThe answer: \($0.said)" }
-            .filter { s in !App.hidden(s, s) && !held.contains { s.contains($0) } }.joined(separator: "\n\n")
+    /// What Claude may hear of earlier requests: nothing that still waits for a yes, nothing that comes from or names a
+    /// note that is not sent, and nothing that seems to hold a secret. When only some notes were said yes to, what
+    /// Galley answered by itself stays here too, as it may tell of any note.
+    private func earlier(_ t: Talk, _ copies: [UInt32: Store.Copy], some: Bool) -> String {
+        func plain(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+        let held = store.notes.values.filter { copies[$0.id] == nil && !$0.pending }.flatMap { [$0.name, name($0.id), titles[$0.id]?.title ?? ""] }.map(plain).filter { !$0.isEmpty }
+        return chat.talks.filter { $0 !== t && !$0.answer.isEmpty && !$0.waits && ($0.used.map { $0.allSatisfy { copies[$0] != nil } } ?? !some) }.suffix(4).map { "They asked: \($0.words)\nThe answer: \($0.said)" }
+            .filter { s in let p = plain(s); return !App.hidden(s, s) && !held.contains { p.contains($0) } }.joined(separator: "\n\n")
     }
 
     /// `only` are the notes that were said yes to, when that was not for all there are.
@@ -454,7 +457,8 @@ extension App {
             let kept = store.notes.values.filter { !$0.pending }.count - (copies?.count ?? 0)
             if copies != nil, only == nil, mayClaude, kept > 0 { strip.say("\(kept) \(kept == 1 ? "note was" : "notes were") kept from Claude, because of what looks like a secret in \(kept == 1 ? "it" : "them").") }
             guard let copies else { t.answer = "The notes could not be copied."; t.stage = .failed; chat.show(t); return }
-            let before = earlier(t, copies)
+            let before = earlier(t, copies, some: only != nil)
+            t.used = Set(copies.keys)
             // The title on the page may be newer than the copy that was looked through.
             func title(_ id: UInt32) -> String { let n = self.name(id); return App.hidden(n, n) ? "" : n }
             let all = copies.sorted { $0.value.file < $1.value.file }.prefix(1500).map { "\($0.value.file) | \(title($0.key))\($0.key == self.now ? " | open now" : "")" }.joined(separator: "\n")

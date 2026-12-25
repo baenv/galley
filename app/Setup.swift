@@ -61,14 +61,15 @@ final class Setup: Pane, NSTextFieldDelegate {
     /// What is wrong with an address, as far as its shape tells. An empty one is only not there yet.
     static func wrong(_ a: String) -> String? {
         if a.isEmpty { return "" }
-        if a.range(of: #"^https?://"#, options: .regularExpression) != nil { return "This web address has no SSH one that is known. Paste the one that starts with git@." }
+        if a.range(of: #"^https?://"#, options: .regularExpression) != nil { return "Only GitHub can be asked whether a repository is private. Paste the address of one there." }
+        if a.range(of: #"@(gitlab\.com|bitbucket\.org)[:/]"#, options: .regularExpression) != nil { return "Only GitHub can be asked whether a repository is private, so notes go to no other place." }
         if a.range(of: #"^([\w.-]+@[\w.-]+:|ssh://[\w.-]+@[\w.:-]+/|/|file:///)[\w./~-]+$"#, options: .regularExpression) == nil { return "An SSH address looks like git@github.com:you/notes.git" }
         return nil
     }
 
     /// The web address of a repository at a place that is known, as the SSH address of the same.
     static func ssh(_ a: String) -> String {
-        a.replacingOccurrences(of: #"^https?://(?:www\.)?(github\.com|gitlab\.com|bitbucket\.org)/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$"#, with: "git@$1:$2/$3.git", options: .regularExpression)
+        a.replacingOccurrences(of: #"^https?://(?:www\.)?(github\.com)/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$"#, with: "git@$1:$2/$3.git", options: .regularExpression)
     }
 
     private var address: String { Setup.ssh(box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) }

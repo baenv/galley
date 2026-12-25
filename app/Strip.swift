@@ -4,7 +4,7 @@ import AppKit
 final class Strip: NSView {
     typealias Act = (words: String, does: () -> Void)
     /// What a message is about, for one that means nothing once that is over.
-    enum About { case page, saving, secret, kept, lost }
+    enum About { case page, saving, secret, kept, lost, dropped }
     private struct Note { let words: String, acts: [Act], about: About? }
 
     var onSize: (() -> Void)?

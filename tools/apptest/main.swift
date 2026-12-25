@@ -518,6 +518,24 @@ check(yes > 0 && !told.isEmpty && !told.contains("meo98765"), "no secret in what
 check(!told.contains("Late.md"), "and no note that came after the yes")
 _ = undo(t21)
 
+// An answer goes along later only when the notes it came from do
+
+func claude(_ words: String, _ picks: (Talk.Choice) -> [Int]) -> String {
+    try? FileManager.default.removeItem(at: saw)
+    let t = ask(words); let k = picks(t.choices[0]); pick(t, 0, k)
+    check(until(15) { t.stage == .done && t.answer.hasPrefix("You asked") }, "Claude answers: \(words)", t.answer)
+    return (try? String(contentsOf: saw, encoding: .utf8)) ?? ""
+}
+ask("find the notes about insulation")
+_ = claude("explain the notes about heat") { _ in [0] }
+let other = claude("tell me more about heat") { [$0.options.count - 1] }
+check(!other.contains("They asked: explain") && !other.contains("They asked: find"), "what came from a note that is not ticked stays", other.prefix(600))
+let both = claude("and again about heat") { Array($0.options.indices) }
+check(both.contains("They asked: tell me more") && both.contains("They asked: explain") && !both.contains("They asked: find"), "and goes along when they all are", both.prefix(900))
+open("The Fourier Series")
+let t22 = ask("explain what I wrote this week about insulation")
+check(t22.choices.first.map { $0.picked.contains(0) && $0.options[0].words != "The Fourier Series" } ?? false, "this week is not this note", t22.choices.first?.options.map(\.words) ?? [])
+
 // A thousand notes
 
 let topics = ["heat", "bread", "rivers", "music", "stars", "gardens", "trains"]
@@ -594,6 +612,18 @@ check(app.applicationShouldTerminate(NSApp) == .terminateCancel, "it does not qu
 app.stays = stay
 _ = app.strip.subviews.compactMap { $0 as? Press }.first { $0.words == "save all 2 again" }?.accessibilityPerformPress()
 check(until { files().contains("Lost one") && files().contains("Lost two") }, "and both come back", files())
+
+try write("Lost three", "# Lost three\n\nthree\n")
+until { id("Lost three") != 0 }
+func press(_ w: String) { _ = app.strip.subviews.compactMap { $0 as? Press }.first { $0.words == w }?.accessibilityPerformPress() }
+open("Lost three"); let gone3 = app.now
+try disk.removeItem(at: notes.appendingPathComponent("Lost three.md"))
+until { app.now != gone3 }
+press("discard these words"); app.strip.say("Something else."); app.strip.over(.page)
+check(app.strip.says == "Something else.", "another message comes", app.strip.says ?? "")
+check(until(10) { app.strip.says?.contains("discarded") ?? false }, "and the way back is still there after it", app.strip.says ?? "")
+press("undo"); press("save it again")
+check(until { files().contains("Lost three") }, "discarded words come back", files())
 
 open("Lost one")
 app.see(Talk.Diff(id: app.now!, title: "Lost one", was: "one", to: "two"))

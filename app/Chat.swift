@@ -35,8 +35,10 @@ final class Talk {
     var undo: ((@escaping (String) -> Void) -> Void)?
     /// What the button for that says.
     var undoes = "undo"
-    /// What Claude is told of this request later.
-    var said: String { ([answer] + choices.map { "asked: \($0.question) (\($0.options.map(\.words).joined(separator: " | ")))" }).filter { !$0.isEmpty }.joined(separator: "\n") }
+    /// The notes Claude had for its answer or made with it, and nil when Claude had no part in it.
+    var used: Set<UInt32>?
+    /// What Claude is told of this request later. Which notes it was allowed to read names others, and is left out.
+    var said: String { ([answer] + choices.filter { $0.also.isEmpty }.map { "asked: \($0.question) (\($0.options.map(\.words).joined(separator: " | ")))" }).filter { !$0.isEmpty }.joined(separator: "\n") }
     init(_ words: String) { self.words = words }
 }
 
