@@ -13,6 +13,7 @@ final class Setup: Pane, NSTextFieldDelegate {
     private let box = NSTextField()
     private let says = Label("", Ink.dim, Face.plain(12))
     private lazy var site = Press("open github", nil, .boxed, tip: "Opens the page for a new repository in your browser") { NSWorkspace.shared.open(URL(string: "https://github.com/new")!) }
+    private lazy var how = Press("add an ssh key", nil, .boxed, tip: "GitHub's own page on how this Mac gets a key") { NSWorkspace.shared.open(URL(string: "https://docs.github.com/en/authentication/connecting-to-github-with-ssh")!) }
     private lazy var go = Press("back up", nil, .main) { [weak self] in self?.send() }
     private lazy var no = Press("cancel", nil, .boxed) { [weak self] in self?.cancel() }
     private var busy = false
@@ -25,7 +26,7 @@ final class Setup: Pane, NSTextFieldDelegate {
         box.setAccessibilityLabel("SSH address of the repository")
         box.delegate = self
         says.lineBreakMode = .byWordWrapping; says.maximumNumberOfLines = 0
-        for v in [site, box, says, go, no] { addSubview(v) }
+        for v in [site, how, box, says, go, no] { addSubview(v) }
         go.isEnabled = false
         place = { [weak self] _, s in self?.lay(s) }
         paint = { s in
@@ -33,13 +34,13 @@ final class Setup: Pane, NSTextFieldDelegate {
             text("Back up notes", Ink.white, 24, 28, Face.bold(17))
             text("All notes and their pictures go to a git repository of yours, every hour and when Galley quits. Whoever can read the repository can read your notes.", Ink.body, 56, 28, h: 60)
             for (n, y) in [("1", CGFloat(122)), ("2", 176), ("3", 262)] { text(n, Ink.red, y, 28, Face.bold(13)) }
-            text("Make an empty repository, and make it private.", Ink.body, 122)
-            text("Paste its SSH address.", Ink.body, 176)
+            text("Make an empty, private one. This Mac needs an SSH key there.", Ink.body, 122)
+            text("Paste its address.", Ink.body, 176)
             text("Press back up. The first one goes right away.", Ink.body, 262)
             Ink.field.setFill(); CGRect(x: 54, y: 200, width: s.width - 82, height: 32).fill()
             Ink.edge.setStroke(); NSBezierPath(rect: CGRect(x: 54.5, y: 200.5, width: s.width - 83, height: 31)).stroke()
             Icon.lock.draw(in: CGRect(x: 28, y: 299, width: 13, height: 13), .near)
-            text("A note that seems to hold a password or a key is never sent.", Ink.dim, 297, 54)
+            text("A note that seems to hold a password or a key is held back until you decide.", Ink.dim, 297, 54)
         }
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -47,6 +48,7 @@ final class Setup: Pane, NSTextFieldDelegate {
     private func lay(_ s: CGSize) {
         let w = site.intrinsicContentSize.width
         site.frame = CGRect(x: 54, y: 142, width: w, height: 28)
+        how.frame = CGRect(x: 64 + w, y: 142, width: how.intrinsicContentSize.width, height: 28)
         box.frame = CGRect(x: 64, y: 207, width: s.width - 102, height: 19)
         says.frame = CGRect(x: 54, y: 236, width: s.width - 82, height: 20)
         let g = go.intrinsicContentSize, n = no.intrinsicContentSize
@@ -59,16 +61,22 @@ final class Setup: Pane, NSTextFieldDelegate {
     /// What is wrong with an address, as far as its shape tells. An empty one is only not there yet.
     static func wrong(_ a: String) -> String? {
         if a.isEmpty { return "" }
-        if a.range(of: #"^https?://"#, options: .regularExpression) != nil { return "This is the web address. The SSH one starts with git@." }
+        if a.range(of: #"^https?://"#, options: .regularExpression) != nil { return "This web address has no SSH one that is known. Paste the one that starts with git@." }
         if a.range(of: #"^([\w.-]+@[\w.-]+:|ssh://[\w.-]+@[\w.:-]+/|/|file:///)[\w./~-]+$"#, options: .regularExpression) == nil { return "An SSH address looks like git@github.com:you/notes.git" }
         return nil
     }
 
-    private var address: String { box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The web address of a repository at a place that is known, as the SSH address of the same.
+    static func ssh(_ a: String) -> String {
+        a.replacingOccurrences(of: #"^https?://(?:www\.)?(github\.com|gitlab\.com|bitbucket\.org)/([\w.-]+)/([\w.-]+?)(?:\.git)?/?$"#, with: "git@$1:$2/$3.git", options: .regularExpression)
+    }
+
+    private var address: String { Setup.ssh(box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) }
     func controlTextDidChange(_ n: Notification) {
         let w = Setup.wrong(address)
         go.isEnabled = w == nil && !busy
-        say(w ?? "", bad: true)
+        let typed = box.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        say(w ?? (address == typed ? "" : "Goes to \(address)"), bad: w != nil)
     }
     private func say(_ s: String, bad: Bool) { says.stringValue = s; says.toolTip = s; says.textColor = bad ? Ink.red : Ink.dim }
 

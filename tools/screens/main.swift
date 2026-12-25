@@ -89,9 +89,9 @@ let ticked = mix.choices[0].picked.sorted(); mix.choices[0].sent = true; mix.cho
 until("the stand-in for Claude") { app.hasClaude }
 open("The Heat Equation")
 let t = ask("write a summary of heat"); shot("may-claude-read-this")
-t.choices[0].picked = [0]; t.choices[0].sent = true; t.choices[0].then([0]); wait(0.5); shot("claude-at-work")
+t.choices[0].sent = true; t.choices[0].then(t.choices[0].picked.sorted()); wait(0.5); shot("claude-at-work")
 until("Claude's answer") { t.stage == .done }; wait(0.6); shot("claude-is-done")
-if let d = t.diffs.first(where: { !$0.was.isEmpty }) { app.see(d); wait(0.3); shot("what-claude-changed"); app.endCompare() }
+if let d = t.diffs.first(where: { !$0.was.isEmpty }) { app.see(d); wait(0.4); shot("what-claude-changed"); app.endCompare() }
 quiet()
 let dots = NSImage(contentsOf: here.appendingPathComponent("out/app-welcome.png")).flatMap { $0.tiffRepresentation }.flatMap(NSBitmapImageRep.init(data:))
 if let png = dots?.representation(using: .png, properties: [:]) {

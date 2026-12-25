@@ -9,7 +9,11 @@ final class Compare: Pane {
     private let scroll = NSScrollView(), sheet: Rows, left: Side, right: Side
     static let head: CGFloat = 96
 
-    init(_ left: Side, _ right: Side) {
+    /// The note it is about, for the mark in the list.
+    let id: UInt32?
+
+    init(_ left: Side, _ right: Side, of id: UInt32? = nil) {
+        self.id = id
         (self.left, self.right) = (left, right)
         sheet = Rows(Compare.rows(left.text, right.text))
         super.init(frame: .zero)
@@ -44,7 +48,7 @@ final class Compare: Pane {
     override func cancelOperation(_ s: Any?) { onClose?() }
 
     /// `from` and `to` are the same line when nothing changed there. With neither, `same` lines are left out.
-    struct Row: Equatable { var from: String?, to: String?, same = 0 }
+    struct Row: Equatable { var from: String?, to: String?, same: [String] = [] }
 
     static func rows(_ a: String, _ b: String) -> [Row] {
         let old = a.components(separatedBy: "\n"), new = b.components(separatedBy: "\n")
@@ -74,14 +78,14 @@ final class Compare: Pane {
             var end = at
             while end < all.count, !moved(all[end]) { end += 1 }
             let first = at == 0 ? at : at + 2, last = end == all.count ? end : end - 2
-            if last - first > 4 { out += all[at..<first]; out.append(Row(from: nil, to: nil, same: last - first)); out += all[last..<end] } else { out += all[at..<end] }
+            if last - first > 4 { out += all[at..<first]; out.append(Row(from: nil, to: nil, same: all[first..<last].map { $0.from ?? "" })); out += all[last..<end] } else { out += all[at..<end] }
             at = end
         }
         return out
     }
 
     private final class Rows: NSView {
-        private let rows: [Row]
+        private var rows: [Row]
         private var tops: [CGFloat] = [0]
         init(_ r: [Row]) { rows = r; super.init(frame: .zero) }
         required init?(coder: NSCoder) { fatalError() }
@@ -100,11 +104,22 @@ final class Compare: Pane {
             needsDisplay = true
         }
 
+        private func folded(at p: NSPoint) -> Int? { rows.indices.first { rows[$0].from == nil && rows[$0].to == nil && tops[$0] <= p.y && p.y < tops[$0 + 1] } }
+        override func mouseUp(with e: NSEvent) { if let i = folded(at: convert(e.locationInWindow, from: nil)) { unfold(i) } }
+        override func resetCursorRects() { for i in rows.indices where rows[i].from == nil && rows[i].to == nil && i + 1 < tops.count { addCursorRect(CGRect(x: 0, y: tops[i], width: bounds.width, height: tops[i + 1] - tops[i]), cursor: .pointingHand) } }
+        /// Shows the lines that were left out at a row.
+        func unfold(_ i: Int) {
+            rows.replaceSubrange(i...i, with: rows[i].same.map { Row(from: $0, to: $0) })
+            tops = [0]
+            fit(frame.width)
+            window?.invalidateCursorRects(for: self)
+        }
+
         override func draw(_ dirty: NSRect) {
             let half = bounds.width / 2, wide = half - 58
             for (i, r) in rows.enumerated() where tops[i + 1] > dirty.minY && tops[i] < dirty.maxY {
                 let y = tops[i], h = tops[i + 1] - y
-                if r.from == nil, r.to == nil { "\(r.same) lines are the same".ink(Ink.faint, Face.plain(12)).draw(at: CGPoint(x: 46, y: y + 4)); continue }
+                if r.from == nil, r.to == nil { "\(r.same.count) lines are the same. Press to show them".ink(Ink.dim, Face.plain(12)).draw(at: CGPoint(x: 46, y: y + 4)); continue }
                 let moved = r.from != r.to
                 for (s, x, sign) in [(r.from, CGFloat(28), "-"), (r.to, half + 12, "+")] {
                     guard let s else { continue }

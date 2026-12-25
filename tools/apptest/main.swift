@@ -257,13 +257,14 @@ let saw = root.appendingPathComponent("saw")
 setenv("GALLEY_SAW", saw.path, 1)
 until { app.hasClaude }
 let t6 = ask("write a summary of heat")
-let sends = app.store.notes.count
-check(t6.waits && t6.choices[0].question.contains("\(sends) notes") && t6.choices[0].options[0].words.contains("this once") && t6.choices[0].options.last!.words.hasPrefix("always"), "it says how many notes would go, and the widest yes stands last", t6.choices)
-check(t6.choices.first?.options.count == 4 && !FileManager.default.fileExists(atPath: saw.path), "nothing leaves before it is allowed", t6.answer)
-pick(t6, 0, [2])
+let all6 = app.store.notes.count, c6 = t6.choices[0], near6 = c6.options.count - 1
+check(t6.waits && c6.many && near6 > 0 && c6.picked == Set(0..<near6) && c6.options.last!.words == "the other \(all6 - near6) notes" && c6.options.contains { $0.words.hasPrefix("The Heat Equation") }, "the notes it is about are ticked, and the rest are there to be ticked", c6.options)
+check(c6.go(near6) == "send \(near6) note\(near6 == 1 ? "" : "s"), this once" && c6.also.map(\.words) == ["don't send", "always send all, without asking"], "it says how many go, and the widest yes stands last", (c6.go(near6), c6.also.map(\.words)))
+check(!FileManager.default.fileExists(atPath: saw.path), "nothing leaves before it is allowed", t6.answer)
+t6.choices[0].sent = true; c6.also[0].does()
 check(t6.answer == "Nothing was sent." && !FileManager.default.fileExists(atPath: saw.path), "no means no", t6.answer)
 let t7 = ask("write a summary of heat")
-pick(t7, 0, [0])
+pick(t7, 0, t7.choices[0].picked.sorted())
 check(until(10) { t7.stage == .done && t7.answer.hasPrefix("I wrote") }, "Claude answers", (t7.stage, t7.answer))
 check(!app.mayClaude, "once is once")
 check(until { files().contains("Summary of Heat") } && file("The Heat Equation")!.contains("[[Summary of Heat]]"), "its changes are in the notes", files())
@@ -506,10 +507,11 @@ try? FileManager.default.removeItem(at: saw)
 let t20 = ask("write a summary of heat")
 check(t20.waits && t20.answer.contains("stay"), "it says what stays here", t20.answer)
 let t21 = ask("write a summary of heat again")
-let yes = Int(t21.choices[0].options[0].words.split(separator: " ")[1]) ?? 0
+t21.choices[0].picked = Set(t21.choices[0].options.indices)
+let yes = Int(t21.choices[0].go(0 + t21.choices[0].picked.count).split(separator: " ")[1]) ?? 0
 try write("Late", "# Late\n\nThis came after the question.\n")
 until { id("Late") != 0 }
-pick(t21, 0, [0])
+pick(t21, 0, t21.choices[0].picked.sorted())
 check(until(10) { t21.stage != .working }, "Claude answers once more", t21.answer)
 let told = (try? String(contentsOf: saw, encoding: .utf8)) ?? ""
 check(yes > 0 && !told.isEmpty && !told.contains("meo98765"), "no secret in what Claude is told", told.count)
@@ -558,7 +560,7 @@ page.setSelectedRange(NSRange(location: 1, length: 0))
 check(page.focus != nil, "and does once it is clicked")
 app.search.stringValue = "zebras"; app.find("zebras"); wait(0.5); picture("nothing-found")
 app.search.stringValue = ""; app.find("")
-check(Setup.wrong("https://github.com/a/b") != nil && Setup.wrong("git@github.com:me/notes.git") == nil && Setup.wrong("hello") != nil, "an address is checked while it is typed")
+check(Setup.wrong("https://example.com/a/b") != nil && Setup.ssh("https://github.com/me/my-notes") == "git@github.com:me/my-notes.git" && Setup.ssh("https://github.com/me/notes.git/") == "git@github.com:me/notes.git" && Setup.wrong("git@github.com:me/notes.git") == nil && Setup.wrong("hello") != nil, "an address is checked while it is typed")
 
 // The open note's file goes away
 
@@ -571,6 +573,7 @@ check(until { app.now != going } && until { app.strip.says?.contains("Going was 
 check(!page.string.contains("only here"), "with its words")
 wait(0.2); picture("removed")
 _ = app.strip.subviews.compactMap { $0 as? Press }.first { $0.words == "save it again" }?.accessibilityPerformPress()
+check(app.strip.says == nil || !app.strip.says!.contains("Going was"), "the question is answered")
 check(until { file("Going") == "# Going\n\nThese words are only here.\n" } && until { page.string.contains("only here") }, "and they can be saved again", files())
 
 fresh(); type("# Sum\n"); page.insertText("", replacementRange: page.selectedRange())
@@ -596,6 +599,12 @@ open("Lost one")
 app.see(Talk.Diff(id: app.now!, title: "Lost one", was: "one", to: "two"))
 app.newNote(nil)
 check(app.compare == nil, "a new note is not typed under two others")
+
+app.window.layoutIfNeeded()
+check(app.make.frame.minY == app.search.frame.minY && app.make.frame.height == app.search.frame.height && app.make.frame.minX > app.search.frame.maxX, "the box to search and the button for a new note stand in one row", (app.search.frame, app.make.frame))
+let sum = files().count
+app.newNote(nil); _ = app.make.accessibilityPerformPress(); type("Begun at the plus")
+check(until { files().count == sum + 1 }, "the plus starts a note", files())
 
 // Quitting
 

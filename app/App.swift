@@ -24,7 +24,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     var shown = true
     /// Whether Claude Code is on this Mac.
     private(set) var hasClaude = false
-    private var auto: Press!, move: Press!, make: Press!, format: Press!, pdfs: Press!, texs: Press!, notes: Press!
+    private(set) var make: Press!
+    private var auto: Press!, move: Press!, fresh: Press!, format: Press!, pdfs: Press!, texs: Press!, notes: Press!
     private let place_ = Label("", Ink.faint, Face.plain(11))
 
     // The open note.
@@ -61,7 +62,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         told = f
         return f
     }
-    private var told: Desk.Facts?, teller: Timer?
+    private var told: Desk.Facts?, teller: Timer?, goesBy = ""
     private var pictures: [String: CGImage] = [:], missing: Set<String> = []
 
     var titles: [UInt32: Shelf.Title] = [:]
@@ -142,7 +143,11 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         split.setHoldingPriority(.init(260), forSubviewAt: 0)
         split.setHoldingPriority(.init(250), forSubviewAt: 1)
 
-        make = Press("new note", .bone, .boxed, tip: "Start a note (Command N)") { [weak self] in self?.newNote(nil) }
+        make = Press("new note", .plus, .boxed, tip: "Start a note (Command N)") { [weak self] in self?.newNote(nil) }
+        fresh = Press("new note", .plus, .boxed, tip: "Start a note (Command N)") { [weak self] in self?.newNote(nil) }
+        for b in [make!, fresh!] { b.brief = true }
+        search.holders = ["search notes", "search"]
+        search.toolTip = "Search the notes (Command Shift O)"
         move = Press("", nil, .quiet) { [weak self] in self?.placePressed() }
         side.paint = { s in
             Ink.line.setFill()
@@ -156,13 +161,16 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         pdfs = Press("save pdf", .page, .boxed, tip: "This note as a PDF, black on white (Command E)") { [weak self] in self?.savePDF(nil) }
         texs = Press("save tex", .braces, .boxed, tip: "This note as a LaTeX file (Shift Command E)") { [weak self] in self?.saveTeX(nil) }
         notes = Press("notes", .rows, .boxed, tip: "Show the list of notes (Control Command S)") { [weak self] in self?.toggleSide(nil) }
-        for v in [paper, foot, notes!, format!, auto!, counts, pdfs!, texs!, strip, chat] { middle.addSubview(v) }
+        for v in [paper, foot, notes!, fresh!, format!, auto!, counts, pdfs!, texs!, strip, chat] { middle.addSubview(v) }
         counts.alignment = .right
         middle.place = { [weak self] _, s in self?.placeMiddle(s) }
         chat.onSize = { [weak self] in self?.middle.needsLayout = true }
         chat.onAsk = { [weak self] in self?.ask($0) }
         chat.onOpen = { [weak self] in self?.open($0) }
         chat.onSee = { [weak self] in self?.see($0) }
+        chat.isOpen = { [weak self] in self?.now == $0 }
+        list.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: list.contentView, queue: nil) { [weak self] _ in guard let self else { return }; sill.isHidden = !list.goesOn }
         chat.onLeave = { [weak self] in self.map { s in _ = s.window.makeFirstResponder(s.editor) } }
         Claude.look { [weak self] in self?.hasClaude = $0 }
         strip.onSize = { [weak self] in self?.middle.needsLayout = true }
@@ -196,9 +204,12 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         // With the notes hidden, the window's own buttons stand here, and the one that brings the notes back.
         notes.isHidden = !side.isHidden
         func lay(_ short: Bool) -> CGFloat {
-            for (b, long, brief) in [(auto!, "format as i type", "as i type"), (pdfs!, "save pdf", "pdf"), (texs!, "save tex", "tex")] { let w = short ? brief : long; if b.words != w { b.words = w } }
+            for (b, long, brief) in [(auto!, "format as i type", "auto-format"), (pdfs!, "save pdf", "pdf"), (texs!, "save tex", "tex")] { let w = short ? brief : long; if b.words != w { b.words = w } }
             var x: CGFloat = 28
             if side.isHidden { let w = notes.intrinsicContentSize.width; notes.frame = CGRect(x: 92, y: 14, width: w, height: 28); x = 92 + w + 10 }
+            // With the list its button is away as well.
+            fresh.isHidden = !side.isHidden
+            if !fresh.isHidden { fresh.frame = CGRect(x: x, y: 14, width: 28, height: 28); x += 38 }
             let f = format.intrinsicContentSize, a = auto.intrinsicContentSize, p = pdfs.intrinsicContentSize, t = texs.intrinsicContentSize
             format.frame = CGRect(x: x, y: 14, width: f.width, height: 28)
             auto.frame = CGRect(x: format.frame.maxX + 18, y: 16, width: a.width, height: 24)
@@ -226,6 +237,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     func show(_ c: Compare) {
         compare?.removeFromSuperview()
         compare = c
+        listed(); side.needsLayout = true
         c.onClose = { [weak self] in self?.endCompare() }
         middle.addSubview(c, positioned: .above, relativeTo: texs)
         middle.needsLayout = true
@@ -236,28 +248,28 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard let c = compare else { return }
         compare = nil
         c.removeFromSuperview()
+        listed(); side.needsLayout = true
         window.makeFirstResponder(editor)
     }
 
     private func placeSide(_ s: CGSize) {
-        // In a low window the name is smaller and the button stands beside the box, so that the notes have the room.
+        // In a low window the name is smaller, so that the notes have the room.
         let low = s.height < 620
         head.small = low
-        make.brief = low
-        let m = make.intrinsicContentSize.width, line: CGFloat = low ? 72 : 114
+        let line: CGFloat = low ? 72 : 114
         head.frame = CGRect(x: 0, y: 0, width: min(s.width, 260), height: low ? 130 : 230)
-        search.frame = CGRect(x: 20, y: line, width: s.width - 40 - (low ? m + 8 : 0), height: 32)
-        make.frame = low ? CGRect(x: s.width - 20 - m, y: line, width: m, height: 32) : CGRect(x: 20, y: 156, width: m, height: 28)
-        let foot: CGFloat = 58, top: CGFloat = low ? 110 : 194, room = max(0, s.height - foot - top)
+        search.frame = CGRect(x: 20, y: line, width: s.width - 80, height: 32)
+        make.frame = CGRect(x: s.width - 52, y: line, width: 32, height: 32)
+        let foot: CGFloat = 58, top: CGFloat = low ? 110 : 156, room = max(0, s.height - foot - top)
         for l in [list, kin] where l.frame.width != s.width { l.setFrameSize(CGSize(width: s.width, height: l.frame.height)) }
-        let k = hits == nil && now != nil ? kin.whole(max(76, room * (low ? 0.36 : 0.45))) : 0
+        let k = hits == nil && now != nil && compare == nil ? kin.whole(max(low ? 124 : 76, room * (low ? 0.4 : 0.45))) : 0
         kin.isHidden = k == 0
         kin.frame = CGRect(x: 0, y: s.height - foot - k - 6, width: s.width, height: k)
-        let was = list.frame.height, h = list.whole(max(0, room - k - 8))
+        let was = list.frame.height, h = min(list.height, max(0, room - k - 8))
         list.frame = CGRect(x: 0, y: top, width: s.width, height: h)
         if was != h, hits == nil { list.seeChosen() }
-        sill.frame = CGRect(x: 0, y: list.frame.maxY - 18, width: s.width - 14, height: 18)
-        sill.isHidden = list.height <= h + 1
+        sill.frame = CGRect(x: 0, y: list.frame.maxY - 26, width: s.width - 14, height: 26)
+        sill.isHidden = !list.goesOn
         place_.frame = CGRect(x: 42, y: s.height - 46, width: s.width - 56, height: 16)
         move.frame = CGRect(x: 42, y: s.height - 30, width: min(move.intrinsicContentSize.width, s.width - 50), height: 22)
     }
@@ -352,17 +364,29 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         shut()
         guard !words.allSatisfy(\.isWhitespace) else { return }
         lost.append((title, words))
+        askLost()
+    }
+
+    private func askLost() {
+        guard let title = lost.last?.title else { return }
         let all = lost, one = all.count == 1
         strip.ask(.lost, one ? "\(title) was removed from the folder. Its words are still here." : "\(all.count) notes were removed from the folder: \(all.suffix(3).map(\.title).joined(separator: ", ")). Their words are still here.", [(one ? "save it again" : "save all \(all.count) again", { [weak self] in
             guard let self else { return }
             lost = []
             for (k, n) in all.enumerated() { create(n.words, n.title) { [weak self] in if k == all.count - 1 { self?.open($0) } } }
-        }), (one ? "let it go" : "let them go", { [weak self] in self?.lost = [] })])
+        }), ("discard these words", { [weak self] in
+            self?.lost = []
+            self?.strip.say("The words of \(one ? title : "\(all.count) notes") are gone.", ("undo", { [weak self] in guard let self else { return }; lost = all + lost; askLost() }))
+        })])
     }
 
     // MARK: The list
 
+    /// The note the list marks: the one on the page, or the one that is compared.
+    private var marked: UInt32? { compare?.id ?? now }
+
     private func listed() {
+        editor.nothing = store.notes.isEmpty && vanished > 0 ? (vanished == 1 ? "The one note was removed from the folder." : "All \(vanished) notes were removed from the folder.") : "No note is open."
         let order = store.order()
         if !started, !order.isEmpty {
             started = true
@@ -381,7 +405,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             return .note(id: id, title: entry(n), when: n.pending ? "coming" : App.ago(n.changed), far: n.pending)
         }
         let many = list.rows.count
-        list.show(rows, chosen: now, at: now.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 })
+        list.show(rows, chosen: marked, at: marked.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 })
         if many != rows.count { side.needsLayout = true }
     }
 
@@ -389,7 +413,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private var none: [List.Row] {
         let words = vanished == 0 ? "No notes yet. Markdown files put in the folder show here as well."
             : (vanished == 1 ? "The one note was" : "All \(vanished) notes were") + " removed from the folder" + (backup?.status.linked == true ? ". The backup still has \(vanished == 1 ? "it" : "them")." : ". Look in the Trash of this Mac for \(vanished == 1 ? "it" : "them").")
-        return [.say(words), .act("new note", .bone) { [weak self] in self?.newNote(nil) }, .act("show the folder", .dish) { [weak self] in self?.folder(nil) }]
+        let trash = List.Row.act("open the trash", .skull) { NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash")) }
+        return [.say(words)] + (vanished > 0 ? [trash] : []) + [.act("new note", .bone) { [weak self] in self?.newNote(nil) }, .act("show the folder", .dish) { [weak self] in self?.folder(nil) }]
     }
 
     private static func ago(_ d: Date) -> String {
@@ -411,9 +436,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         let words = search.stringValue.trimmingCharacters(in: .whitespaces)
         // Two notes with one title are told apart here as in the list.
         let named = h.map { h in var h = h; h.title = name(h.id); return h }
-        list.show([.head("found", h.count)] + (h.isEmpty ? [.say("No note mentions \(words)."),
-            .act("start a note called \(words)", .bone) { [weak self] in self?.start("# \(words)\n\n") },
-            .act("ask about \(words)", .voice) { [weak self] in self?.search.clear(); self?.ask(words) }] : named.map { .hit($0) }), chosen: now)
+        list.show([.head("found", h.count)] + (h.isEmpty ? [.say("No note mentions \"\(words)\"."),
+            .act("create \"\(words)\"", .bone) { [weak self] in self?.start("# \(words)\n\n") },
+            .act("ask about \"\(words)\"", .voice) { [weak self] in self?.search.clear(); self?.ask(words) }] : named.map { .hit($0) }), chosen: marked)
     }
 
     /// Opens a note from the list. One that was searched for opens at the words.
@@ -452,7 +477,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             var rows: [List.Row] = []
             if !k.back.isEmpty { rows.append(.head("linked here", k.back.count)); rows += k.back.map { .near($0, .chain, nil) } }
             if !k.links.isEmpty { rows.append(.head("leads to", k.links.count)); rows += k.links.map { .near($0, .chain, nil) } }
-            if !k.related.isEmpty { rows.append(.head("related", k.related.count)); rows += k.related.map { .near($0, .spine, $0.why) } }
+            if !k.related.isEmpty { rows.append(.head("related", k.related.count)); rows += k.related.map { .near($0, .spine, nil) } }
             if rows.isEmpty { rows = [.head("links", 0), .say("Type [[ to link another note. A title that stands in your text is linked by itself.")] }
             kin.show(rows, chosen: nil)
             side.needsLayout = true
@@ -495,7 +520,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             seen = mine.map(\.seen) ?? t?.seen
             set()
             named = facts.title
-            state = ""
+            state = store.url(id) == nil ? "" : "saved"
             if mine != nil { dirty = true; save() }
             relate()
             lookForSecrets()
@@ -509,7 +534,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         saver?.invalidate(); pauser?.invalidate(); asking?.cancel()
         ideas = []; asked = []
         strip.offer(nil, 0, 0, nil)
-        strip.over(.page); strip.over(.secret)
+        strip.over(.page); strip.over(.secret); strip.over(.kept)
         editor.flag([])
         // A picture that was not there may be by now.
         missing = []
@@ -525,7 +550,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     func shut() {
         endCompare()
         saver?.invalidate(); pauser?.invalidate(); asking?.cancel()
-        ideas = []; strip.offer(nil, 0, 0, nil); strip.over(.page); strip.over(.secret)
+        ideas = []; strip.offer(nil, 0, 0, nil); strip.over(.page); strip.over(.secret); strip.over(.kept)
         now = nil; loaded = false; dirty = false; coming = false; named = nil; seen = nil; state = ""
         editor.flag([])
         editor.open("")
@@ -594,7 +619,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard now != nil, loaded else { return }
         dirty = true
         set(soon: true)
-        state = "not saved yet"
+        state = "saving"
         saver?.invalidate()
         saver = .scheduledTimer(withTimeInterval: 0.6, repeats: false) { [weak self] _ in self?.save() }
         pauser?.invalidate()
@@ -663,6 +688,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             guard let self else { return }
             teller = nil
             if fetch() { set() } else { count() }
+            // A note without a title goes by its first words, and those may be new.
+            if let id = now, let n = store.notes[id], hits == nil, titles[id]?.title == nil || Store.isUntitled(titles[id]!.title), entry(n) != goesBy { goesBy = entry(n); listed() }
         }
     }
 
@@ -822,7 +849,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     func showPlace() {
         let s = backup?.status ?? .init()
         let time = DateFormatter(); time.dateFormat = "HH:mm"
-        place_.stringValue = !s.linked ? (place == .cloud ? "in iCloud Drive" : place == .given ? "in \(store.folder.lastPathComponent)" : "on this Mac only")
+        place_.stringValue = !s.linked ? (place == .cloud ? "in iCloud Drive" : place == .given ? "folder: \(store.folder.lastPathComponent)" : "on this Mac only")
             : s.problem != nil ? "backup is waiting" : !s.held.isEmpty ? "\(s.held.count) not backed up" : s.sent.map { "backed up \(time.string(from: $0))" } ?? "backing up"
         side.icon = s.linked ? (s.problem == nil && s.held.isEmpty ? (.vessel, .wet) : (.stitch, .wet)) : place == .cloud ? (.vessel, .wet) : (.dish, .near)
         move.words = s.linked ? (s.problem != nil || !s.held.isEmpty ? "show why" : "back up now") : backup != nil ? "back up notes" : "show the folder"

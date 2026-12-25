@@ -86,8 +86,8 @@ extension App {
         editor.flag(open.map { editor.text.substring(with: $0.range) })
         guard let f = open.first else { strip.over(.secret); return }
         let words = editor.text.substring(with: f.range)
-        let why = backup?.status.linked == true ? "This note is not backed up until you decide." : "The Keychain can keep it, and the note only its name."
-        strip.ask(.secret, "\(Secrets.hint(words)) looks like a secret\(open.count > 1 ? ", and \(open.count - 1) more" : ""). \(why)", [
+        let why = backup?.status.linked == true ? " This note is not backed up until you decide." : ""
+        strip.ask(.secret, "\(Secrets.hint(words)) looks like a secret\(open.count > 1 ? ", and \(open.count - 1) more" : ""). Keep it in the Keychain of this Mac? The note then shows a name in its place.\(why)", [
             ("keep it in keychain", { [weak self] in
                 guard let self else { return }
                 // Where it was found, and not where the same letters are part of something else.
@@ -98,7 +98,7 @@ extension App {
                 Secrets.allow(words)
                 lookForSecrets()
                 backup?.touch()
-                strip.say("\(Secrets.hint(words)) counts as plain text from now on.", ("undo", { [weak self] in Secrets.deny(words); self?.lookForSecrets(); self?.backup?.touch() }))
+                strip.say("\(Secrets.hint(words)) counts as plain text from now on, for the backup and for Claude too.", ("undo", { [weak self] in Secrets.deny(words); self?.lookForSecrets(); self?.backup?.touch() }))
             }),
             // It is offered again when the app is opened the next time, and from the side when the backup is held up.
             ("decide later", { [weak self] in self?.left.insert(words); self?.lookForSecrets() })])
@@ -138,7 +138,7 @@ extension App {
         // And when it did not, the note is still written now, and not only once the typing pauses.
         save()
         guard let id = now else { return }
-        strip.say("It is in the Keychain of this Mac now. The note only holds its name\(places.count > 1 ? ", in \(places.count) places" : ""). Press the name to copy or see it.", ("undo", { [weak self, old] in self?.bringOut(name, words, id, old) }), about: .page)
+        strip.say("It is in the Keychain of this Mac now. The note only holds its name\(places.count > 1 ? ", in \(places.count) places" : ""). Press the name to copy or see it.", ("undo", { [weak self, old] in self?.bringOut(name, words, id, old) }), about: .kept)
         guard let file = store.url(id)?.lastPathComponent else { return }
         backup?.knew(words, in: file) { [weak self] yes in
             if yes { self?.strip.say("An earlier version of this note, with the secret in it, is in the backup already and stays in its history. Change that password or key where it is used.") }

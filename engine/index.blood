@@ -354,7 +354,8 @@ priv fn Index.about(x: Index, all: [u8], lots: [Lot], about: str) -> Vec<u32> {
     if ids.len() == 0 { near } else { ids }
 }
 
-/// Whether a note is about a word, more than that it only has it: it is in the title, or one word in a hundred.
+/// Whether a note is about a word, more than that it only has it: it is in the title or right after it, or it comes
+/// back, at least once in a hundred words.
 priv fn dwells_on(l: Lot, all: [u8], doc: u32, word: str) -> bool {
     let t = l.text(all)
     let title: u64 = 0
@@ -366,5 +367,5 @@ priv fn dwells_on(l: Lot, all: [u8], doc: u32, word: str) -> bool {
     let at: Vec<u32> = []
     c.spots(t, mut at)
     let length = l.seg.length(t, doc).to_u64()
-    at[0].to_u64() < title || at.len() * 100 + title >= length
+    at[0].to_u64() < title + 6 || at.len() > 1 && at.len() * 100 + title >= length
 }

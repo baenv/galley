@@ -122,12 +122,21 @@ extension App {
         shelf.wish(words, now: now ?? 0) { [weak self] w in self?.carry(out: w, t) }
     }
 
+    /// How many lines a change touched, for a note that is quickly compared.
+    private static func moved(_ e: Deed.Edit) -> String {
+        guard e.was.utf8.count + e.to.utf8.count < 40_000 else { return "" }
+        let rows = Compare.rows(e.was, e.to).filter { $0.from != $0.to && !($0.from ?? $0.to ?? "").allSatisfy(\.isWhitespace) }
+        let new = rows.filter { $0.from == nil }.count, gone = rows.filter { $0.to == nil }.count, other = rows.count - new - gone
+        let said = [(new, "added"), (other, "changed"), (gone, "removed")].filter { $0.0 > 0 }.map { "\($0.0) \($0.0 == 1 ? "line" : "lines") \($0.1)" }
+        return said.isEmpty ? "" : said.joined(separator: ", ") + ", "
+    }
+
     /// `what` names what is taken back, for the button.
     private func finish(_ t: Talk, _ answer: String, _ d: Deed = Deed(), what: String = "") {
         t.answer = answer
         t.stage = .done
         t.stop = nil
-        t.diffs = d.edits.map { Talk.Diff(id: $0.id, title: name($0.id), was: $0.was, to: $0.to) } + d.made.map { Talk.Diff(id: $0.id, title: name($0.id), was: "", to: $0.text) }
+        t.diffs = d.edits.map { Talk.Diff(id: $0.id, title: name($0.id), was: $0.was, to: $0.to, said: App.moved($0)) } + d.made.map { Talk.Diff(id: $0.id, title: name($0.id), was: "", to: $0.text) }
         // Formatting may have given it a title.
         if t.on != nil, let d = t.diffs.first { t.on = d.title }
         t.undoes = what.isEmpty ? "undo" : "undo \(what)"
@@ -251,12 +260,12 @@ extension App {
                 // Of two that say the same, the one that was changed last stays.
                 let (stay, go) = w.kind == "same" && age(w.less) > age(w.more) ? (w.less, w.more) : (w.more, w.less)
                 if out.contains(where: { $0.id == go || $0.id == stay && w.kind != "close" }) { continue }
-                if w.kind == "close" { close.append(w) } else { out.append((go, stay, (w.kind == "same" ? "Says exactly the same as " : "Everything in it is also in ") + name(stay))) }
+                if w.kind == "close" { close.append(w) } else { out.append((go, stay, (w.kind == "same" ? "Same words as " : "All of it is also in ") + "\(name(stay)), which stays")) }
             }
             close.removeAll { c in out.contains { $0.id == c.more || $0.id == c.less } }
             guard !out.isEmpty || !close.isEmpty else { finish(t, "No two notes say the same."); return }
             if !out.isEmpty {
-                t.choices.append(Talk.Choice(question: "Which of these may go to the Trash?", options: out.map { o in Talk.Option(words: name(o.id), why: o.why, see: { [weak self] in self?.compare(o.id, o.stay, texts) }) }, many: true, go: { $0 == 0 ? "move to the trash" : "move \($0 == 1 ? "1 note" : "\($0) notes") to the trash" }) { [weak self] picked in
+                t.choices.append(Talk.Choice(question: "Which of these may go to the Trash?", options: out.map { o in Talk.Option(words: name(o.id), why: o.why, see: { [weak self] in self?.compare(o.id, o.stay, texts) }) }, many: true, go: { $0 == 0 ? "tick what may go" : "move \($0 == 1 ? "1 note" : "\($0) notes") to the trash" }, also: [("keep them all", "Nothing is moved", { [weak self] in self?.finish(t, "Nothing was moved.") })]) { [weak self] picked in
                     guard let self else { return }
                     let ids = picked.map { out[$0].id }
                     throwAway(ids, texts, for: Dictionary(uniqueKeysWithValues: picked.map { (out[$0].id, out[$0].stay) })) { [weak self] gone, left in
@@ -272,7 +281,7 @@ extension App {
                     combine([c.more, c.less], "", n)
                 })
             }
-            finish(t, out.isEmpty ? "No two notes say the same, but some are close." : "\(count(out.count)) \(out.count == 1 ? "says" : "say") nothing that another one does not say.")
+            finish(t, out.isEmpty ? "No two notes say the same, but some are close." : out.count == 1 ? "1 note is a duplicate." : "\(out.count) notes are duplicates.")
     }
 
     /// Two notes side by side: the one that may go, and the one that stays.
@@ -281,10 +290,10 @@ extension App {
             let n = store.notes[id]
             return .init(title: name(id), under: "\(what), changed \(n.map { DateFormatter.localizedString(from: $0.changed, dateStyle: .medium, timeStyle: .short) } ?? "at some time")", text: texts[id] ?? "")
         }
-        show(Compare(side(a, "may go"), side(b, "stays")))
+        show(Compare(side(a, "may go"), side(b, "stays"), of: a))
     }
 
-    func see(_ d: Talk.Diff) { show(Compare(.init(title: d.title, under: "before", text: d.was), .init(title: d.title, under: "after", text: d.to))) }
+    func see(_ d: Talk.Diff) { show(Compare(.init(title: d.title, under: "before", text: d.was), .init(title: d.title, under: "after", text: d.to), of: d.id)) }
 
     /// Which notes go into one is asked before it is made: the ones about it are ticked, and the ones that only mention
     /// it are there to be ticked. Notes that were named, and all notes, are clear as they are.
@@ -303,16 +312,21 @@ extension App {
                 finish(t, "The old notes stay as they are.")
                 return
             }
-            let why = Dictionary(hits.map { ($0.id, $0.snippet) }) { a, _ in a }
+            texts(ids) { [weak self] texts in self?.shelf.twins(texts.map { ($0.key, self?.store.notes[$0.key]?.name ?? "Untitled", $0.value) }) { [weak self] twins in
+            guard let self, t.stage == .working else { return }
+            var why = Dictionary(hits.map { ($0.id, $0.snippet) }) { a, _ in a }, twice: Set<UInt32> = []
+            // Of two that say the same only one is ticked.
+            for w in twins where w.kind != "close" && !twice.contains(w.more) { twice.insert(w.less); why[w.less] = "A duplicate of \(name(w.more))" }
             t.asks = true
-            t.choices = [Talk.Choice(question: "Which of these go into one note?", options: all.map { .init(words: self.name($0), why: why[$0]) }, many: true, go: { $0 < 2 ? "combine" : "combine \($0) notes" }, picked: Set(0..<ids.count)) { [weak self] picked in
+            t.choices = [Talk.Choice(question: "Which of these go into one note?", options: all.map { .init(words: self.name($0), why: why[$0]) }, many: true, go: { $0 < 2 ? "combine" : "combine \($0) notes" }, picked: Set(ids.indices.filter { !twice.contains(ids[$0]) }), also: [("cancel", "Nothing is combined", { [weak self] in self?.finish(t, "Nothing was combined.") })]) { [weak self] picked in
                 guard let self else { return }
                 let mine = picked.map { all[$0] }
                 guard mine.count > 1 else { finish(t, "It takes two notes to combine. Nothing was changed."); return }
                 begin(t)
                 combine(mine, about, t)
             }]
-            finish(t, "\(count(ids.count)) \(ids.count == 1 ? "is" : "are") about \(words)." + (all.count > ids.count ? " \(all.count - ids.count) more only \(all.count - ids.count == 1 ? "mentions" : "mention") it, and \(all.count - ids.count == 1 ? "is" : "are") not ticked." : "") + " The old notes stay as they are.")
+            finish(t, "\(count(ids.count)) \(ids.count == 1 ? "is" : "are") about \(words)." + (all.count > ids.count ? " \(all.count - ids.count) more only \(all.count - ids.count == 1 ? "mentions" : "mention") it, and \(all.count - ids.count == 1 ? "is" : "are") not ticked." : "") + (twice.isEmpty ? "" : " \(twice.count == 1 ? "A duplicate is" : "\(twice.count) duplicates are") not ticked either.") + " The old notes stay as they are.")
+            } }
         }
     }
 
@@ -334,16 +348,17 @@ extension App {
                 guard let self else { return }
                 let back = now
                 open(new)
-                let names = ids.map(name)
                 var deed = Deed(made: [(new, w.text)], back: back)
-                t.choices = [Talk.Choice(question: "The \(ids.count) notes it was made of are still there: \(names.prefix(8).joined(separator: ", "))\(names.count > 8 ? " and \(names.count - 8) more" : ""). Keep them?", options: [.init(words: "keep them"), .init(words: "move \(count(ids.count)) to the trash")]) { [weak self] picked in
+                t.choices = [Talk.Choice(question: "The \(ids.count) old notes are unchanged. Keep them?", options: [.init(words: "keep them"), .init(words: "move \(count(ids.count)) to the trash")]) { [weak self] picked in
                     guard let self, picked == [1] else { self?.chat.show(t); return }
                     throwAway(ids, texts.merging([new: w.text]) { $1 }, for: Dictionary(uniqueKeysWithValues: ids.map { ($0, new) })) { [weak self] gone, left in
                         deed.trashed = gone
+                        t.rows = []
                         self?.finish(t, t.answer + " \(gone.count == ids.count ? "The \(gone.count) old ones are" : "\(gone.count) of the old ones \(gone.count == 1 ? "is" : "are")") in the Trash.\(left)", deed, what: "combine")
                     }
                 }]
-                finish(t, "\(count(ids.count)) are one now, with everything they said" + (w.left > 0 ? ", less \(count(w.left, "paragraph")) that stood twice." : "."), deed, what: "combine")
+                t.rows = ids.prefix(8).map { Talk.Row(id: $0, title: self.name($0), why: nil) }
+                finish(t, "Made 1 new note from these \(ids.count), with everything they say" + (w.left > 0 ? ", but for \(count(w.left, "paragraph")) that stood twice." : "."), deed, what: "combine")
             }
         } }
     }
@@ -384,21 +399,37 @@ extension App {
         t.step = "counting the notes"
         chat.show(t)
         save()
-        store.count(keeps: App.hidden) { [weak self] sent, held in
+        store.count(keeps: App.hidden) { [weak self] sent, held in self?.topic(of: t) { [weak self] near in
             guard let self, t.stage == .working else { return }
-            let one = now.flatMap { sent.contains($0) ? $0 : nil }
-            var ways: [(Talk.Option, () -> Void)] = [(.init(words: "send \(count(sent.count)), this once"), { [weak self] in self?.send(t, only: sent) })]
-            if let one, sent.count > 1 { ways.append((.init(words: "only \(name(one))"), { [weak self] in self?.send(t, only: [one]) })) }
-            ways.append((.init(words: "don't send"), { [weak self] in self?.finish(t, "Nothing was sent.") }))
-            ways.append((.init(words: "always, without asking", why: "You can take this back in the Galley menu"), { [weak self] in self?.mayClaude = true; self?.send(t) }))
+            // The notes it is about are ticked, each by its name. The rest go only when that is ticked too.
+            func when(_ id: UInt32) -> Date { store.notes[id]?.changed ?? .distantPast }
+            let one = near.filter(sent.contains).prefix(8), rest = sent.subtracting(one).sorted { (when($0), $0) > (when($1), $1) }
+            var options = one.map { Talk.Option(words: self.name($0)) }
+            let names = rest.prefix(5).map(name).joined(separator: ", ") + (rest.count > 5 ? " and \(rest.count - 5) more" : "")
+            if !rest.isEmpty { options.append(.init(words: one.isEmpty ? "all \(count(rest.count))" : "the other \(count(rest.count))", why: names)) }
+            func chosen(_ k: [Int]) -> Set<UInt32> { Set(k.flatMap { $0 < one.count ? [one[one.startIndex + $0]] : rest }) }
+            guard !options.isEmpty else { finish(t, "There is no note that could be sent: each seems to hold a secret."); return }
             t.asks = true
-            t.choices = [Talk.Choice(question: "May Claude read copies of \(count(sent.count)) for this?", options: ways.map(\.0)) { [weak self] picked in
-                guard let k = picked.first else { return }
+            t.choices = [Talk.Choice(question: "Which notes may Claude read for this?", options: options, many: true,
+                                     go: { _ in "" }, picked: one.isEmpty ? [0] : Set(one.indices.map { $0 - one.startIndex }),
+                                     also: [("don't send", "Nothing leaves this Mac", { [weak self] in self?.finish(t, "Nothing was sent.") }),
+                                            ("always send all, without asking", "You can take this back in the Galley menu", { [weak self] in self?.mayClaude = true; self?.begin(t); self?.send(t) })]) { [weak self] picked in
                 self?.begin(t)
-                ways[k].1()
+                self?.send(t, only: chosen(picked))
             }]
-            finish(t, "Galley cannot do this one by itself. The text of the notes goes to Anthropic through Claude Code, on your own Claude account." + (held.isEmpty ? "" : " \(count(held.count)) that \(held.count == 1 ? "seems" : "seem") to hold a secret \(held.count == 1 ? "stays" : "stay") here: \(held.prefix(3).map(name).joined(separator: ", "))\(held.count > 3 ? " and \(held.count - 3) more" : "").") + " What Claude changes can be undone.")
-        }
+            t.choices[0].go = { [weak t] n in n == 0 ? "tick what to send" : "send \(self.count(chosen(Array(t?.choices.first?.picked ?? [])).count)), this once" }
+            finish(t, "Galley cannot do this one by itself. The text of the notes goes to Anthropic through Claude Code, on your own Claude account." + (held.isEmpty ? "" : " \(count(held.count)) that \(held.count == 1 ? "seems" : "seem") to hold a secret \(held.count == 1 ? "stays" : "stay") here: \(held.prefix(3).map(name).joined(separator: ", "))\(held.count > 3 ? " and \(held.count - 3) more" : "").") + " What Claude changes can be undone. Always sending can be taken back in the Galley menu.")
+        } }
+    }
+
+    /// The notes a request for Claude is about: the open one when it says "this", or those about what stands after
+    /// "about", "of" or "on". None when that cannot be told.
+    private func topic(of t: Talk, then: @escaping ([UInt32]) -> Void) {
+        let words = t.words.trimmingCharacters(in: CharacterSet(charactersIn: " .?!"))
+        if let id = now, words.range(of: #"(?i)\bthis( note| page)?\b"#, options: .regularExpression) != nil { then([id]); return }
+        guard let r = words.range(of: #"(?i)\b(?:about|of|on|regarding)\s+(?:my |the |our )?(?:notes? (?:about|on) )?"#, options: .regularExpression), r.upperBound < words.endIndex else { then([]); return }
+        let about = String(words[r.upperBound...])
+        shelf.wish("find notes about \(about)", now: now ?? 0) { w in then(["all", "this"].contains(w.about) ? [] : w.notes.map(\.id)) }
     }
 
     /// Whether a note stays on this Mac, because of what looks like a secret in it.
@@ -423,18 +454,18 @@ extension App {
             let kept = store.notes.values.filter { !$0.pending }.count - (copies?.count ?? 0)
             if copies != nil, only == nil, mayClaude, kept > 0 { strip.say("\(kept) \(kept == 1 ? "note was" : "notes were") kept from Claude, because of what looks like a secret in \(kept == 1 ? "it" : "them").") }
             guard let copies else { t.answer = "The notes could not be copied."; t.stage = .failed; chat.show(t); return }
-            let before = only?.count == 1 && copies.count < store.notes.count ? "" : earlier(t, copies)
+            let before = earlier(t, copies)
             // The title on the page may be newer than the copy that was looked through.
             func title(_ id: UInt32) -> String { let n = self.name(id); return App.hidden(n, n) ? "" : n }
             let all = copies.sorted { $0.value.file < $1.value.file }.prefix(1500).map { "\($0.value.file) | \(title($0.key))\($0.key == self.now ? " | open now" : "")" }.joined(separator: "\n")
-            let prompt = (before.isEmpty ? "" : "Before this:\n\(before)\n\n") + "The notes, as file | title:\n\(all)\n\nThe request: \(t.words)"
+            let prompt = (before.isEmpty ? "" : "Before this:\n\(before)\n\n") + (copies.count < store.notes.count ? "The writer chose which notes you see; there are others.\n" : "") + "The notes, as file | title:\n\(all)\n\nThe request: \(t.words)"
             var commands: [(String, String)] = []
             do {
                 let c = try Claude(prompt, in: work) { [weak self] said in
                     guard let self else { return }
                     if case .end = said { running[work] = nil }
                     switch said {
-                    case .step(let s): t.step = "\(count(copies.count)) handed over, \(s)"; chat.show(t)
+                    case .step(let s): t.step = "Claude has copies of \(count(copies.count)), \(s)"; chat.show(t)
                     case .text(let w): t.answer = w; chat.show(t)
                     case .command(let c, let w): commands.append((c, w))
                     case .end(let ok, let words):
@@ -446,7 +477,7 @@ extension App {
                 }
                 running[work] = c
                 t.stop = { [weak self] in t.stage = .stopped; t.stop = nil; t.answer = "Stopped. Nothing was changed."; c.stop(); self?.chat.show(t) }
-                t.step = "\(count(copies.count)) handed over, thinking"
+                t.step = "Claude has copies of \(count(copies.count)), thinking"
                 chat.show(t)
             } catch { try? FileManager.default.removeItem(at: work); t.stage = .failed; t.answer = "Claude could not be started: \(error.localizedDescription)"; chat.show(t) }
         }

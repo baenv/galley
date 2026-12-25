@@ -40,6 +40,18 @@ test "an edit sets only what changed" {
     }
 }
 
+test "the source of a formula stays between the margins" {
+    provide { std.sys.Host } {
+        let f = test_fonts()?
+        let b = Book.new()
+        let s = "$$$$\\hat{f}(n) = \\frac{1}{2\\pi} \\int_{-\\pi}^{\\pi} f(x)\\, e^{-inx}\\, dx, \\qquad n \\in \\mathbb{Z},$$$$\n"
+        b.set(f, Note.read_at(std.bytes.of_str(s), Names.none(), 0, 5))
+        let inks: u64 = 0
+        for slab in b.slabs { for k in slab.inks { if k.tone == SOURCE { inks += 1; assert k.x + k.size * 0.525 <= WIDTH + 0.5 } } }
+        assert inks > 60
+    }
+}
+
 test "every kind of block is set" {
     provide { std.sys.Host } {
         let f = test_fonts()?

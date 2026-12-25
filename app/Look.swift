@@ -60,6 +60,9 @@ enum Icon: String {
     /// A new note
     case bone = ".........##..........####.........#####.......######......######......###.##......###.......#####.......#####........#####........#####.........####..........##........."
 
+    /// Start one
+    case plus = "..................###..........###..........###..........###......###########..###########..###########......###..........###..........###..........###.................."
+
     /// To tick, and ticked
     case box = "..............###########..#.........#..#.........#..#.........#..#.........#..#.........#..#.........#..#.........#..#.........#..#.........#..###########.............."
     case tick = "..............###########..#.........#..#.......#.#..#......##.#..#.....##..#..#.#..##...#..#.##.#....#..#..###....#..#...#.....#..#.........#..###########.............."
@@ -216,7 +219,7 @@ final class Press: NSControl {
             (!isEnabled ? Ink.line : hot ? Ink.dim : Ink.edge).setStroke()
             NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
         }
-        var x: CGFloat = framed ? 12 : 0
+        var x: CGFloat = !framed ? 0 : brief ? ((bounds.width - 13) / 2).rounded(.down) : 12
         if let on {
             let r = CGRect(x: x, y: ((bounds.height - 12) / 2).rounded(), width: 24, height: 12)
             if on { Ink.accent.setFill(); r.fill() } else { Ink.edge.setStroke(); NSBezierPath(rect: r.insetBy(dx: 0.5, dy: 0.5)).stroke() }
@@ -227,7 +230,7 @@ final class Press: NSControl {
         if let icon { icon.draw(in: CGRect(x: x, y: (bounds.height - 13) / 2, width: 13, height: 13), !isEnabled ? .dry : lit || kind == .main ? .wet : hot || kind == .boxed ? .near : .dry); x += 20 }
         let t = seen.ink(colour, Face.plain(13))
         t.draw(at: CGPoint(x: x, y: ((bounds.height - t.size().height) / 2).rounded() + (down ? 1 : 0)))
-        if window?.firstResponder === self { Stroke.brush(x, bounds.height - 5, t.size().width) }
+        if window?.firstResponder === self { Stroke.brush(brief ? x - 20 : x, bounds.height - 5, brief ? 13 : t.size().width) }
     }
 
     override func mouseEntered(with e: NSEvent) { near = true }

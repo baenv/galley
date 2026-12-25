@@ -63,7 +63,7 @@ struct Sheet {
 
     private static func ink(_ n: Int) -> CGColor { CGColor(srgbRed: CGFloat(n >> 16) / 255, green: CGFloat(n >> 8 & 255) / 255, blue: CGFloat(n & 255) / 255, alpha: 1) }
     /// Text, web address, link, found link, link to no note, mistake, source, marks, secret.
-    private static let tones: [CGColor] = [0xE4E4E4, 0xFF9AA8, 0xFF4057, 0xE4E4E4, 0xA2A2A2, 0xFF4057, 0xA2A2A2, 0x808080, 0xFF9AA8].map(ink)
+    private static let tones: [CGColor] = [0xE4E4E4, 0xFF9AA8, 0xFF4057, 0xE4E4E4, 0xA2A2A2, 0xFF4057, 0xD0D0D0, 0x808080, 0xFF9AA8].map(ink)
     private static let edge = ink(0x606060)
     private static let black = CGColor(gray: 0, alpha: 1)
 

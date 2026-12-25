@@ -256,7 +256,11 @@ priv fn Book.text(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block, m: Man
         for i in from..to { if !(n.pieces[i].op is .Text) || !is_blank(n.text.view_of(), n.pieces[i].from, n.pieces[i].to) { blank = false } }
         if blank { from = to; continue }
         let indent = if started { 0.0 } else { m.indent }
-        let key = mixed(mixed(mixed(key_of(n, from, to, base), sp(p.width).to_u64()), sp(m.t.size).to_u64() ^ (m.t.face.to_u64() << 40)), sp(indent).to_u64() ^ (if m.side is .Both { 0 } else { 1 << 50 }))
+        // The source of a formula has spaces that do not stretch: set to both margins it would run past the right one.
+        let source = true
+        for i in from..to { if !(n.pieces[i].op is .Text) || (n.pieces[i].style & RAW) == 0 { source = false } }
+        let side: Side = if source && m.side is .Both { .Left } else { m.side }
+        let key = mixed(mixed(mixed(key_of(n, from, to, base), sp(p.width).to_u64()), sp(m.t.size).to_u64() ^ (m.t.face.to_u64() << 40)), sp(indent).to_u64() ^ (if side is .Both { 0 } else { 1 << 50 }))
         let (id, fresh) = b.slab(key)
         if fresh {
             let r = Row.new()
@@ -266,7 +270,7 @@ priv fn Book.text(mut b: Book, f: Fonts, n: Note, mut p: Place, k: Block, m: Man
             r.close()
             // A block with a mistake is read again each time, so that the mistake is told each time.
             if b.problems.len() > before { let _ = b.known.remove(key) }
-            b.slabs[id.to_u64()].add(r, 0.0, p.width, m.side, 3.0 * m.t.size)
+            b.slabs[id.to_u64()].add(r, 0.0, p.width, side, 3.0 * m.t.size)
             b.slabs[id.to_u64()].sink(f)
         }
         let lines = b.slabs[id.to_u64()].lines.len()

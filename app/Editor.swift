@@ -42,6 +42,8 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     /// Whether somebody clicked or typed since the note was opened. Until then it is only read, and shows no marks.
     private var touched = false
     private static let invite = "The first line names the note. A $ starts a formula."
+    /// What the page says while no note is open.
+    var nothing = "No note is open." { didSet { if nothing != oldValue { point() } } }
     private let hint = Label("", Ink.faint)
     private let picks = Picks()
     var picking: Bool { !picks.isHidden }
@@ -155,9 +157,9 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         lay(&finds, sought.map { patches(text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive])) } ?? [], Ink.edge, -1)
         CATransaction.commit()
         hint.isHidden = !string.isEmpty
-        let says = isEditable ? Editor.invite : "No note is open."
+        let says = isEditable ? Editor.invite : nothing
         if hint.stringValue != says { hint.stringValue = says }
-        if !hint.isHidden, let b = rect(0) { hint.frame = CGRect(x: b.minX + 4, y: b.midY - 14, width: 520, height: 28) }
+        if !hint.isHidden, let b = rect(0) { hint.frame = CGRect(x: b.minX - 2, y: b.midY - 14, width: 520, height: 28) }
         if !picks.isHidden, let spot { picks.stand(below: spot, in: paper.contentView.bounds) }
     }
 

@@ -83,7 +83,10 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
         quiet = false
     }
 
-    func seeChosen() { if let i = spot { table.scrollRowToVisible(i) } }
+    /// With a row to spare below, so that the chosen one does not stand where the list fades.
+    func seeChosen() { if let i = spot, i < table.numberOfRows { table.scrollToVisible(table.rect(ofRow: i).insetBy(dx: 0, dy: -20).intersection(table.bounds)) } }
+    /// Whether there is more below.
+    var goesOn: Bool { contentView.bounds.maxY < table.frame.height - 1 }
     func focus() { window?.makeFirstResponder(table) }
     var height: CGFloat { rows.reduce(0) { $0 + tall($1) } }
 
@@ -155,7 +158,7 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
             case .head(let s, let n): setAccessibilityLabel("\(s), \(n)")
             case .note(_, let t, let w, _): setAccessibilityLabel("\(t), \(w)"); toolTip = t
             case .hit(let h): setAccessibilityLabel("\(h.title). \(h.snippet)")
-            case .near(let n, _, let why): setAccessibilityLabel(why.map { "\(n.title), \($0)" } ?? n.title); toolTip = n.title
+            case .near(let n, let icon, let why): setAccessibilityLabel(why.map { "\(n.title), \($0)" } ?? n.title); toolTip = icon == .spine ? "\(n.title)\nBoth say: \(n.why)" : n.title
             case .say(let s), .act(let s, _, _): setAccessibilityLabel(s)
             }
             if acts { addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)) }
@@ -222,7 +225,7 @@ final class Box: NSTextField, NSTextFieldDelegate {
     /// What it says while it is empty, the longest that fits.
     var holders: [String] { didSet { hold() } }
     private func hold() {
-        let room = bounds.width - (bounds.width < 190 ? 42 : 70)
+        let room = bounds.width - (bounds.width < 168 ? 42 : 70)
         let s = holders.first { $0.ink(Ink.dim, Face.plain(13)).size().width <= room } ?? holders.last ?? ""
         if placeholderAttributedString?.string != s { placeholderAttributedString = s.ink(Ink.dim, Face.plain(13)) }
     }
@@ -251,7 +254,7 @@ final class Box: NSTextField, NSTextFieldDelegate {
         (currentEditor() == nil ? Ink.edge : Ink.dim).setStroke()
         NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5)).stroke()
         icon.draw(in: CGRect(x: 9, y: (bounds.height - 13) / 2, width: 13, height: 13), !busy && currentEditor() == nil && stringValue.isEmpty ? .dry : .wet)
-        if stringValue.isEmpty, bounds.width < 190 {} else if stringValue.isEmpty {
+        if stringValue.isEmpty, bounds.width < 168 {} else if stringValue.isEmpty {
             let t = hint.ink(Ink.faint, Face.plain(11))
             t.draw(at: CGPoint(x: bounds.width - t.size().width - 9, y: (bounds.height - t.size().height) / 2))
         } else { Icon.cross.draw(in: CGRect(x: bounds.width - 22, y: (bounds.height - 13) / 2, width: 13, height: 13), .near) }

@@ -4,7 +4,7 @@ import AppKit
 final class Strip: NSView {
     typealias Act = (words: String, does: () -> Void)
     /// What a message is about, for one that means nothing once that is over.
-    enum About { case page, saving, secret, lost }
+    enum About { case page, saving, secret, kept, lost }
     private struct Note { let words: String, acts: [Act], about: About? }
 
     var onSize: (() -> Void)?
@@ -129,7 +129,7 @@ final class Strip: NSView {
         let h = bounds.height
         if let note {
             let high = tall(note.words), y = below ? 15 : (h - high) / 2
-            (note.about == .secret ? Icon.lock : .voice).draw(in: CGRect(x: 28, y: (y + high / 2 - 6.5).rounded(), width: 13, height: 13), .wet)
+            (note.about == .secret || note.about == .kept ? Icon.lock : .voice).draw(in: CGRect(x: 28, y: (y + high / 2 - 6.5).rounded(), width: 13, height: 13), .wet)
             words(note.words).draw(with: CGRect(x: 52, y: y, width: room, height: high + 2), options: .usesLineFragmentOrigin)
             return
         }
