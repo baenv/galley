@@ -13,10 +13,17 @@ final class Offers {
     /// which titles these are, so that they are put in order once.
     func like(_ part: String, _ titles: [UInt32: Shelf.Title], turn: Int, but: UInt32?, then: @escaping ([String]) -> Void) {
         work.async { [self] in
-            if turn != built { build(titles); built = turn }
-            let best = search(Array(Offers.plain(part).utf8), but)
+            let best = best(part, titles, turn, but)
             DispatchQueue.main.async { then(best) }
         }
+    }
+
+    /// The same at once, for a caller that waits.
+    func like(_ part: String, _ titles: [UInt32: Shelf.Title], turn: Int, but: UInt32?) -> [String] { work.sync { best(part, titles, turn, but) } }
+
+    private func best(_ part: String, _ titles: [UInt32: Shelf.Title], _ turn: Int, _ but: UInt32?) -> [String] {
+        if turn != built { build(titles); built = turn }
+        return search(Array(Offers.plain(part).utf8), but)
     }
 
     private func build(_ titles: [UInt32: Shelf.Title]) {

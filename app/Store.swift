@@ -18,6 +18,8 @@ final class Store {
     private(set) var notes: [UInt32: Note] = [:]
     /// The notes with the last changed first, but for those in `moved`.
     private var ranked: [UInt32] = [], moved: Set<UInt32> = []
+    /// A note's file was given another name here: its number, the name and its text.
+    var onNamed: ((UInt32, String, String) -> Void)?
     /// Notes whose text came or changed, and notes that went. Texts that only we changed are not told.
     var onTexts: (([(id: UInt32, file: String, text: Text)], [UInt32]) -> Void)?
     var onList: (() -> Void)?
@@ -49,7 +51,7 @@ final class Store {
     private let files = Files()
     private var last: UInt32 = 0
     /// Names in the folder that something happened to, and whether all of it has to be looked at.
-    private var stirred: Set<String> = [], whole = false
+    private var stirred: Set<String> = [], whole = false, begun = false
 
     /// The folder as the system names it when it tells of changes.
     private let real: String
@@ -118,10 +120,12 @@ final class Store {
     }
 
     /// The text of a note as it is on disk, for any thread. It does not wait for what is being written.
-    func peek(_ id: UInt32) -> String? { files.url(id).flatMap { u in (try? Data(contentsOf: u)).map { String(decoding: $0, as: UTF8.self) } } }
+    func peek(_ id: UInt32) -> String? { files.url(id).flatMap(peek) }
+    private func peek(_ u: URL) -> String? { (try? Data(contentsOf: u)).map { String(decoding: $0, as: UTF8.self) } }
 
-    /// Looks at the folder now.
-    func look(then: (() -> Void)? = nil) { work.async { self.scan(); if let then { DispatchQueue.main.async(execute: then) } } }
+    /// Looks at the folder now, and from now on whenever something in it changes. Not before the notes that are known
+    /// have their numbers back, or others would be given the same ones.
+    func look(then: (() -> Void)? = nil) { work.async { self.begun = true; self.scan(); if let then { DispatchQueue.main.async(execute: then) } } }
 
     func read(_ id: UInt32, then: @escaping (Text?) -> Void) {
         work.async {
@@ -314,6 +318,7 @@ final class Store {
 
     /// Looks at the whole folder, or at some names in it.
     private func scan(_ only: Set<String>? = nil) {
+        guard begun else { return }
         let keys: Set<URLResourceKey> = [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemHasUnresolvedConflictsKey]
         // Asking iCloud about a file takes far longer than looking at it, so it is asked only in its own folder.
         let cloud = (try? folder.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true || folder == Place.inCloud
@@ -482,7 +487,7 @@ final class Store {
         let to = clean.lowercased() == Store.stem(from).lowercased() ? folder.appendingPathComponent(clean).appendingPathExtension(from.pathExtension) : free(clean, from.pathExtension)
         var problem: NSError?
         NSFileCoordinator().coordinate(writingItemAt: from, options: .forMoving, writingItemAt: to, options: .forReplacing, error: &problem) { a, b in
-            do { try FileManager.default.moveItem(at: a, to: b); f.url = to } catch { say("\(Store.stem(from)) could not be renamed: \(error.localizedDescription)") }
+            do { try FileManager.default.moveItem(at: a, to: b); f.url = to; if let t = peek(to) { DispatchQueue.main.async { self.onNamed?(id, Store.stem(to), t) } } } catch { say("\(Store.stem(from)) could not be renamed: \(error.localizedDescription)") }
         }
         files[id] = f
         tell(id)

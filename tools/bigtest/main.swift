@@ -2,6 +2,7 @@
 //   make N DIR       writes the notes
 //   first|again DIR  opens the app on them, checks and measures
 //   harm DIR         what must leave the disk leaves it, and an index that was damaged is made anew
+//   early DIR        a new note before the index is open, and a secret in the name of a file
 //   stop DIR SECS    opens it, changes notes, and stops dead after so many seconds
 import AppKit
 import CryptoKit
@@ -46,7 +47,7 @@ if mode == "harm" {
     var texts: [UInt32: String] = [:]
     shelf.text = { texts[$0] }
     func facts() -> Facts { var f = Facts(folder: notes.path, last: 9); for (id, t) in texts { f.notes[id] = Facts.Note(name: "Note \(id).md", size: t.utf8.count, changed: Date(timeIntervalSinceReferenceDate: 7), inode: UInt64(id), print: Data(SHA256.hash(data: Data(t.utf8)))) }; return f }
-    func put(_ id: UInt32, _ t: String, scrub: Bool = false) { texts[id] = t; var done = false; shelf.change(put: [(id, "Note \(id)", t)], scrub: scrub) { _ in done = true }; until { done }; shelf.settle(); wait(0.05) }
+    func put(_ id: UInt32, _ t: String) { texts[id] = t; var done = false; shelf.change(put: [(id, "Note \(id)", t)]) { _ in done = true }; until { done }; shelf.settle(); wait(0.05) }
     /// Opens the index and answers how many notes it still knows.
     func open() -> Int { var n = -1; shelf.open(place, notes) { f, _ in n = f.notes.count }; until { n >= 0 }; return n }
     func has(_ word: String) -> Bool { ((try? disk.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)) ?? []).contains { (try? Data(contentsOf: $0))?.range(of: Data(word.utf8)) != nil } }
@@ -58,7 +59,9 @@ if mode == "harm" {
     for id in 1...5 as ClosedRange<UInt32> { put(id, "# Paper \(id)\n\nIt is about topic\(id).") }
     put(6, "# Door zqhunter77\n\nThe code.")
     check(has("zqhunter77"), "a title is on the disk as it was written")
-    put(6, "# Door {{secret:door}}\n\nThe code.", scrub: true)
+    // A save in between: the version with the word was struck out before.
+    put(6, "# Door zqhunter77\n\nThe code. More.")
+    put(6, "# Door {{secret:door}}\n\nThe code. More.")
     check(!has("zqhunter77") && hits("zqhunter77").isEmpty, "a word that became a secret is in no file any more")
     shelf.close(facts())
     check(open() == 6 && hits("topic3 ") == [3], "all is there the next time", hits("topic3 "))
@@ -81,6 +84,35 @@ if mode == "harm" {
     disk.createFile(atPath: place.appendingPathComponent("trying").path, contents: nil)
     check(open() == 0, "an index that brought the app down is not opened again")
     shelf.close(Facts())
+
+    // Four segments of about one size are joined behind. Meanwhile a secret goes, or the app quits.
+    var d = Dice(x: 77)
+    let many = (0..<4 as Range<UInt32>).map { s in (0..<400 as Range<UInt32>).map { k in (s * 1000 + k + 1, "f", "# N\(s)x\(k)\n\n" + (0..<600).map { _ in String(d.next(200_000), radix: 36) }.joined(separator: " ")) } }
+    for quits in [false, true] {
+        texts = [:]
+        _ = open()
+        for p in many { for q in p { texts[q.0] = q.2 } }
+        for p in many.dropLast() { var done = false; shelf.change(put: p) { _ in done = true }; until { done }; shelf.settle() }
+        shelf.change(put: many[3]) { _ in }
+        if !quits {
+            for k in 0..<4 as Range<UInt32> { let t = "# clean {{secret:a}}"; texts[k * 1000 + 5] = t; shelf.change(put: [(k * 1000 + 5, "f", t)]) { _ in } }
+            shelf.settle(); wait(0.05); shelf.settle()
+            check(hits("clean ").count == 4, "secrets go while segments are being joined", hits("clean "))
+            check(!has("n0x4") && !has("n2x4 "), "and no file keeps them")
+        }
+        shelf.close(facts())
+        let n = open()
+        check(n == 1600, quits ? "quitting while segments are being joined" : "and all is there the next time", n)
+        shelf.forget(place)
+        until { !disk.fileExists(atPath: place.path) }
+    }
+
+    // A note that comes and goes while its title waits to be told.
+    var known: Set<UInt32> = [], told = 0
+    func learn(_ n: Shelf.News) { for g in n.gone { known.remove(g) }; for t in n.titles { known.insert(t.id) }; told += 1 }
+    shelf.change(put: [(1, "a", "# Alpha")]) { learn($0) }; shelf.change(put: [(2, "b", "# Beta")]) { learn($0) }; shelf.change(put: [], drop: [2]) { learn($0) }
+    until { told == 3 }
+    check(known == [1], "a note that went leaves no title", known)
     exit(bad == 0 ? 0 : 1)
 }
 
@@ -112,7 +144,39 @@ func say(_ what: String, _ took: Double, _ unit: String = "ms") { print("       
 func find(_ q: String, every: Bool = false) -> [Shelf.Hit] { var h: [Shelf.Hit]?; app.shelf.search(q, every: every) { h = $0 }; until { h != nil }; return h! }
 
 if mode == "stop" { Shelf.light = 200 << 10; Shelf.trial = 0.2 }
+func all() -> [String: String] { Dictionary(uniqueKeysWithValues: ((try? disk.contentsOfDirectory(atPath: notes.path)) ?? []).filter { $0.hasSuffix(".md") }.map { ($0, (try? String(contentsOf: notes.appendingPathComponent($0), encoding: .utf8)) ?? "") }) }
+let before = all()
 app.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+
+if mode == "early" {
+    // A new note before the index is open must not get the number of a note that is known.
+    app.newNote(nil)
+    check(until(60) { app.editor.isEditable }, "a new note opens")
+    app.editor.insertText("Typed at once", replacementRange: app.editor.selectedRange())
+    app.save(); app.store.settle(); wait(0.3)
+    let after = all()
+    check(before.allSatisfy { after[$0.key] == $0.value } && after.count == before.count + 1, "a note started at once takes no other note's file", after.filter { before[$0.key] != $0.value }.keys)
+
+    // A secret in the name of a file, in a note without a heading.
+    final class Vault: Safe {
+        var all: [String: String] = [:]
+        func keep(_ n: String, _ s: String) -> String? { all[n] = s; return nil }
+        func read(_ n: String) -> String? { all[n] }
+    }
+    app.safe = Vault()
+    let place = Shelf.place(notes)!
+    func has(_ w: String) -> [String] { ((try? disk.contentsOfDirectory(atPath: place.path)) ?? []).filter { (try? Data(contentsOf: place.appendingPathComponent($0)))?.range(of: Data(w.utf8)) != nil } }
+    until { app.store.notes.values.contains { $0.name.contains("zqhunter77") } }
+    let door = app.store.notes.values.first { $0.name.contains("zqhunter77") }!
+    app.open(door.id); until { app.now == door.id && app.editor.isEditable && !app.editor.string.isEmpty }
+    check(!has("zqhunter77").isEmpty, "the name is in the index")
+    app.putAway(app.editor.text.range(of: "zqhunter77"), "password")
+    app.store.settle(); wait(0.5); app.shelf.settle(); wait(0.3)
+    check(find("zqhunter77 ").isEmpty && !all().keys.contains { $0.contains("zqhunter77") }, "a secret in a file's name is not found any more", find("zqhunter77 ").map(\.title))
+    check(has("zqhunter77").isEmpty, "nor in a file of the index", has("zqhunter77"))
+    check(app.applicationShouldTerminate(NSApp) == .terminateNow && has("zqhunter77").isEmpty, "nor after quitting", has("zqhunter77"))
+    exit(bad == 0 ? 0 : 1)
+}
 var told = 0
 let hear = app.store.onTexts
 app.store.onTexts = { t, g in told += t.count; hear?(t, g) }

@@ -28,7 +28,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     var now: UInt32?
     private var seen: Data?
     private var named: String?
-    private var dirty = false
+    var dirty = false
     /// Whether the open note is still on its way from iCloud.
     private var coming = false
     /// How many saves of each note are on their way to its file.
@@ -63,10 +63,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// How many notes have a title, and how often the titles changed.
     var called: [String: Int] = [:], titled = 0
     let offers = Offers()
-    /// Whether something was put away just now whose letters must leave the index on disk.
-    var hid = false
     private var hits: [Shelf.Hit]?
     private var started = false
+    /// Whether the notes that were known have their numbers back, and what waits for that.
+    private var indexed = false, later: [() -> Void] = []
     private var saver: Timer?, pauser: Timer?
     private var asked: Set<String> = []
     var backup: Backup?
@@ -204,6 +204,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         editor.onEdit = { [weak self] in self?.edited() }
         editor.onCaret = { [weak self] in self?.set(soon: true) }
         editor.likely = { [weak self] part, then in if let self { offers.like(part, titles, turn: titled, but: now, then: then) } }
+        editor.likelyNow = { [weak self] part in self.map { $0.offers.like(part, $0.titles, turn: $0.titled, but: $0.now) } ?? [] }
         editor.takePicture = { [weak self] d, name, ext in
             guard let self else { return nil }
             do { return try store.picture(d, name, ext) } catch { strip.say("That picture could not be kept: \(error.localizedDescription)"); return nil }
@@ -230,12 +231,18 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     /// Opens the index of the folder, shows the notes it knows, then looks for what changed since.
     private func index() {
         let store = store
+        indexed = false
+        editor.isEditable = false
         shelf.text = { store.peek($0) }
         shelf.onKept = { [weak self] in if let self { shelf.keep(self.store.facts()) } }
         shelf.open(Shelf.place(store.folder), store.folder) { [weak self] facts, news in
             guard let self, self.store === store else { return }
             store.start(from: facts)
+            indexed = true
             learn(news)
+            let l = later
+            later = []
+            l.forEach { $0() }
             if !facts.notes.isEmpty { listed() }
             store.look()
         }
@@ -244,6 +251,13 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     private func hear() {
         store.onList = { [weak self] in self?.listed() }
         store.onSay = { [weak self] in self?.strip.say($0) }
+        store.onNamed = { [weak self] id, name, text in
+            guard let self else { return }
+            // The open note may have gone on since.
+            shelf.change(put: [(id, name, id == now && loaded ? editor.string : text)]) { self.learn($0) }
+            // The facts hold the names of the files, and the old one may have held the secret.
+            if text.contains("{{secret:") { shelf.keep(store.facts()) }
+        }
         store.onTexts = { [weak self] texts, gone in
             guard let self else { return }
             shelf.change(put: texts.map { ($0.id, $0.file, $0.text.text) }, drop: gone) { self.learn($0) }
@@ -413,7 +427,10 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         guard let id = now, loaded, dirty || saving[id, default: 0] > 0 || name != nil, !editor.string.allSatisfy(\.isWhitespace) || seen != nil || store.url(id) != nil else { return failed }
         turn[id, default: 0] += 1
         switch store.saveNow(id, editor.string, seen: seen, name: name) {
-        case .done(let p): seen = p; dirty = false
+        case .done(let p):
+            seen = p; dirty = false
+            // The index closes right after this when the app quits.
+            if indexed { shelf.change(put: [(id, store.url(id).map(Store.stem) ?? "Untitled", editor.string)]) { [weak self] in self?.learn($0) } }
         case .empty: break
         case .failed(let why): dirty = true; state = "not saved"; return failed ?? why
         }
@@ -421,7 +438,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     }
 
     /// What the file should be called now, or nil when its name was given by hand.
-    private func fileName() -> String? {
+    func fileName() -> String? {
         guard let id = now, loaded, let n = store.notes[id], !n.pending else { return nil }
         guard Store.isUntitled(n.name) || named.map({ !$0.isEmpty && Store.clean($0) == n.name }) ?? false else { return nil }
         let t = title()
@@ -461,8 +478,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         dirty = false
         let text = editor.string
         put(id, text, seen, name)
-        shelf.change(put: [(id, store.notes[id]?.name ?? "Untitled", text)], scrub: hid) { [weak self] in self?.learn($0) }
-        hid = false
+        shelf.change(put: [(id, name.map(Store.clean) ?? store.notes[id]?.name ?? "Untitled", text)]) { [weak self] in self?.learn($0) }
     }
 
     func put(_ id: UInt32, _ text: String, _ from: Data?, _ name: String?, then: (() -> Void)? = nil) {
@@ -559,6 +575,8 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
     }
 
     private func start(_ text: String) {
+        // A number given out before the known notes have theirs could be the number of one of them.
+        guard indexed else { later = [{ [weak self] in self?.start(text) }]; return }
         search.stringValue.isEmpty ? () : search.clear()
         leave()
         started = true
@@ -829,7 +847,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             return .terminateCancel
         }
         store.settle()
-        shelf.close(store.facts())
+        shelf.close(indexed ? store.facts() : nil)
         backup?.leave()
         for (folder, c) in running { c.stop(); try? FileManager.default.removeItem(at: folder) }
         guard let id = now else { return .terminateNow }

@@ -164,23 +164,24 @@ final class Shelf {
         }
     }
 
-    /// Takes notes in, takes others out, then tells what is called otherwise. With `scrub` the old versions leave
-    /// the disk at once.
-    func change(put: [(UInt32, String, String)], drop: [UInt32] = [], scrub: Bool = false, then: @escaping (News) -> Void) {
+    /// Takes notes in, takes others out, then tells what is called otherwise. A note that names a secret had its
+    /// letters in it once, so the old versions of such a note leave the disk at once.
+    func change(put: [(UInt32, String, String)], drop: [UInt32] = [], then: @escaping (News) -> Void) {
         begin()
         hand.run { [self] in
             end()
-            var hit: Set<Int> = []
-            for id in drop { if let s = strike(id) { hit.insert(s) }; galley_index_forget(index, id); fresh[id] = nil }
+            var clean: [UInt32] = []
+            for id in drop { strike(id); galley_index_forget(index, id); fresh[id] = nil }
             var news = News(gone: drop)
             var rest = Dictionary(put.map { ($0.0, $0) }, uniquingKeysWith: { $1 }).values.sorted { $0.0 < $1.0 }[...]
             while !rest.isEmpty {
                 var size = 0
                 while size < 8 << 20, let (id, file, text) = rest.popFirst() {
-                    if let s = strike(id) { hit.insert(s) }
+                    strike(id)
                     let d = Data(text.utf8)
                     size += d.count
-                    if put.count < 64 { fresh[id] = text }
+                    if d.range(of: Shelf.secret) != nil { clean.append(id) }
+                    fresh[id] = put.count < 64 ? text : nil
                     Data(file.utf8).bytes { f, fn in Data(SHA256.hash(data: d)).bytes { p, _ in d.bytes { t, tn in galley_index_add(index, id, f, fn, p, 16, t, tn) } } }
                 }
                 guard let s = made(galley_index_finish(index), index, to: size > 1 << 20 ? folder : nil) else { continue }
@@ -188,7 +189,7 @@ final class Shelf {
                 if s.file != nil { unlisted = true }
                 news.titles += learn(segments.count - 1).titles
             }
-            if scrub { self.scrub(hit) }
+            scrub(clean)
             tidy()
             let n = tell(news, all: false)
             DispatchQueue.main.async { then(n) }
@@ -257,12 +258,13 @@ final class Shelf {
     func keep(_ f: Facts) { hand.run { [self] in if let folder { try? Shelf.write(f.data, folder.appendingPathComponent("facts")) } } }
 
     /// Puts everything on disk and waits for it: for when the app quits.
-    func close(_ f: Facts) {
+    /// Without facts the old ones stay: what they do not fit is read again.
+    func close(_ f: Facts?) {
         hand.wait { [self] in
             guard folder != nil else { return }
             flush()
-            if let folder { try? Shelf.write(f.data, folder.appendingPathComponent("facts")) }
-            shut()
+            if let folder, let f { try? Shelf.write(f.data, folder.appendingPathComponent("facts")) }
+            shut(waiting: false)
         }
     }
 
@@ -283,6 +285,8 @@ final class Shelf {
     /// While more changes wait, what is new is kept for the last of them, because every title counts then again.
     private func tell(_ n: News, all: Bool) -> News {
         let more = waiting > 0
+        let gone = Set(n.gone)
+        owed.titles.removeAll { gone.contains($0.id) }
         owed.titles += n.titles; owed.gone += n.gone
         if more && !all { return News() }
         var out = owed
@@ -318,14 +322,12 @@ final class Shelf {
         return n
     }
 
-    /// Strikes the present version of a note out. Answers the segment it was in.
-    @discardableResult private func strike(_ id: UInt32) -> Int? {
-        guard id <= top else { top = id; return nil }
+    /// Strikes the present version of a note out.
+    private func strike(_ id: UInt32) {
+        guard id <= top else { top = id; return }
         let w = with { galley_index_where($0, $1, $2, $3, id) }
-        guard w != .max else { return nil }
-        let s = Int(w >> 32), d = Int(w & 0xFFFF_FFFF)
-        mark(&segments[s], d)
-        return s
+        guard w != .max else { return }
+        mark(&segments[Int(w >> 32)], Int(w & 0xFFFF_FFFF))
     }
     private func mark(_ s: inout Segment, _ d: Int) {
         ground.base.storeBytes(of: ground.base.load(fromByteOffset: s.deadAt + d / 8, as: UInt8.self) | 1 << (d % 8), toByteOffset: s.deadAt + d / 8, as: UInt8.self)
@@ -374,12 +376,23 @@ final class Shelf {
         note()
     }
 
-    /// Rewrites segments that had something in them that must not stay on disk.
-    private func scrub(_ hit: Set<Int>) {
-        let files = hit.filter { segments.indices.contains($0) && segments[$0].file != nil }.compactMap { segments[$0].file }
-        for f in files { if let i = segments.firstIndex(where: { $0.file == f }) { segments[i].busy = false; joinNow([i], onDisk: true) } }
+    private static let secret = Data("{{secret:".utf8)
+
+    /// Rewrites every segment on disk that still holds an old version of one of these notes, however long ago it was
+    /// struck out.
+    private func scrub(_ ids: [UInt32]) {
+        guard folder != nil, !ids.isEmpty else { return }
+        let worn = segments.filter { $0.file != nil && $0.out > 0 }
+        guard !worn.isEmpty, let none = ground.hold(worn.map(\.deadSize).max()!) else { return }
+        func holds(_ s: Segment, _ id: UInt32, _ dead: Int) -> Bool { table([s], dead: [dead]).bytes { galley_index_where(ground.base.assumingMemoryBound(to: UInt8.self), Ground.size, $0, $1, id) } != .max }
+        let files = worn.filter { s in ids.contains { holds(s, $0, none) && !holds(s, $0, s.deadAt) } }.map { $0.file! }
+        ground.free(none)
         guard !files.isEmpty else { return }
+        // The other thread may be reading the very segments that go.
+        joiner.wait {}
+        for f in files { if let i = segments.firstIndex(where: { $0.file == f }) { segments[i].busy = false; joinNow([i], onDisk: true) } }
         note()
+        DispatchQueue.main.async { self.onKept?() }
         // Also when something else is being joined, which keeps the others from being swept.
         for f in files where !segments.contains(where: { $0.file == f }) { if let folder { try? FileManager.default.removeItem(at: folder.appendingPathComponent("\(f).seg")) } }
     }
@@ -532,6 +545,8 @@ final class Shelf {
                 here.append(id)
             }
         }
+        // A join that was under way when the app stopped may have left its file.
+        sweep(place, Set(segments.map { "\($0.file!).seg" }))
         top = .max
         for id in here { strike(id) }
         top = facts.last
@@ -541,8 +556,10 @@ final class Shelf {
         return f
     }
 
-    private func shut() {
-        for s in segments { let_go(s) }
+    /// What the other thread reads is not taken from under it: it is waited for or, when the app quits, left alone.
+    private func shut(waiting: Bool = true) {
+        if waiting { joiner.wait {} }
+        for s in segments where waiting || !s.busy { let_go(s) }
         segments = []; fresh = [:]; owed = News(); top = 0; unlisted = false
         galley_index_clear(index)
         if let folder { try? FileManager.default.removeItem(at: folder.appendingPathComponent("trying")) }

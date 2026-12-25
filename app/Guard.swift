@@ -108,8 +108,15 @@ extension App {
         let places = Secrets.places(of: words, chosen: r, in: editor.string)
         editor.steady { for at in places.reversed() { editor.put(Secrets.mark(name), in: at, name: "Hide Secret") } }
         // The name of the file is made of the title, and the secret may have stood there.
-        hid = true
         nameAfterTitle()
+        // A name that does not come from the title is only rid of the secret.
+        if let id = now, let was = store.notes[id]?.name, fileName() == nil {
+            let holes = Secrets.places(of: Store.clean(words), chosen: NSRange(location: 0, length: 0), in: was).filter { $0.length > 0 }
+            let new = holes.reversed().reduce(was) { ($0 as NSString).replacingCharacters(in: $1, with: name) }
+            if new != was { dirty = true; save(name: new) }
+        }
+        // And when it did not, the note is still written now, and not only once the typing pauses.
+        save()
         strip.say("It is in the Keychain of this Mac now, as \(name). The note only holds the name\(places.count > 1 ? ", in \(places.count) places" : "").")
         guard let id = now, let file = store.url(id)?.lastPathComponent else { return }
         backup?.knew(words, in: file) { [weak self] yes in

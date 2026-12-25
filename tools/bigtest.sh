@@ -16,16 +16,19 @@ print "== harm"
 $b harm $dir || bad=1
 print "== first start"
 $b first $dir || bad=1
-# Two changed, one new, one under another name: that is four to read. One is gone.
+# Two changed, two new, one under another name: that is five to read. One is gone.
 print "More words." >>"$dir/notes/Note 1.md"
 print "More words." >>"$dir/notes/Note 2.md"
 rm "$dir/notes/Note 3.md"
 print "# Quite new\n\nNew." >"$dir/notes/New.md"
 mv "$dir/notes/Note 4.md" "$dir/notes/Renamed.md"
-print -n 4 >$dir/changed
+print "Door zqhunter77\n\nThe code is there." >"$dir/notes/Door zqhunter77.md"
+print -n 5 >$dir/changed
 print "== second start"
 $b again $dir || bad=1
 rm $dir/changed
+print "== a note at once"
+$b early $dir || bad=1
 print "== stopped dead, over and over"
 [[ $n -gt 20000 ]] && exit $bad
 for s in 0.7 1.1 1.6 2.1 2.7 3.2 3.8; do $b stop $dir $s || true; done

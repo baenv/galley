@@ -282,6 +282,12 @@ picture("welcome")
 // Links
 
 fresh()
+// The list still shows what fits "[[" when the letters and Return come in one breath.
+type("See [["); until { page.picking }
+for c in "Four" { page.insertText(String(c), replacementRange: page.selectedRange()) }
+page.insertNewline(nil)
+check(page.string == "See [[The Fourier Series]]", "Return takes what was typed, not what was shown", page.string)
+page.insertText("", replacementRange: NSRange(location: 0, length: page.text.length))
 type("See [[Four")
 check(page.picking, "[[ asks which note")
 page.insertNewline(nil)

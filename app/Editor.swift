@@ -20,6 +20,10 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     /// What a link says when the pointer rests on it, and whether it takes the Command key to follow it.
     var link: ((Int) -> (tip: String, found: Bool)?)?
     var likely: (String, @escaping ([String]) -> Void) -> Void = { _, _ in }
+    /// The same, waited for: when one is taken before the list has caught up with the letters.
+    var likelyNow: (String) -> [String] = { _ in [] }
+    /// What was typed when the titles that are shown were found.
+    private var asked = ""
     /// Takes a picture that was dropped or pasted and answers what a note calls it.
     var takePicture: ((Data, String, String) -> String?)?
     /// Lines whose formatting was undone. They stay as they were typed.
@@ -384,7 +388,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     private func blank(_ at: Int) -> Bool { text.substring(with: text.lineRange(for: NSRange(location: at, length: 0))).allSatisfy(\.isWhitespace) }
 
     override func insertNewline(_ sender: Any?) {
-        if !picks.isHidden, let t = picks.current { take(t); return }
+        if let t = chosen() { take(t); return }
         // A list goes on by itself; Return on an empty item ends it.
         let caret = selectedRange(), t = text, line = t.lineRange(for: NSRange(location: caret.location, length: 0))
         let whole = t.substring(with: line).trimmingCharacters(in: .newlines)
@@ -580,7 +584,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     }
     @objc func view(_ v: NSView, stringForToolTip: NSView.ToolTipTag, point: NSPoint, userData: UnsafeMutableRawPointer?) -> String { link?(Int(bitPattern: userData))?.tip ?? "" }
 
-    override func insertTab(_ sender: Any?) { if !picks.isHidden, let t = picks.current { take(t) } else if !indent(1) { insertText("  ", replacementRange: selectedRange()) } }
+    override func insertTab(_ sender: Any?) { if let t = chosen() { take(t) } else if !indent(1) { insertText("  ", replacementRange: selectedRange()) } }
     override func insertBacktab(_ sender: Any?) { _ = indent(-1) }
 
     /// Moves the items under the selection in or out. Answers false when there is none.
@@ -610,9 +614,20 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
         likely(part) { [weak self] all in
             guard let self, linkStart() == from, text.substring(with: NSRange(location: from, length: selectedRange().location - from)) == part else { return }
             if all.isEmpty { picks.hide(); return }
+            asked = part
             picks.show(all)
             point()
         }
+    }
+
+    /// The title a key takes: the one that is marked, or the best one when more was typed since.
+    private func chosen() -> String? {
+        guard !picks.isHidden, let from = linkStart() else { return nil }
+        let part = text.substring(with: NSRange(location: from, length: selectedRange().location - from))
+        if part == asked { return picks.current }
+        let t = likelyNow(part).first
+        if t == nil { picks.hide() }
+        return t
     }
 
     private func take(_ title: String) {
