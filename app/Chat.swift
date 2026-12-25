@@ -11,6 +11,8 @@ final class Talk {
         var also: [(words: String, tip: String, does: () -> Void)] = []
         /// Whether it is about what was just done: then it is no less done when nobody answers, and it goes with an undo.
         var after = false
+        /// Whether one of the ways out was taken, and not what is ticked.
+        var out = false
         let then: ([Int]) -> Void
     }
     struct Row { let id: UInt32, title: String, why: String? }
@@ -190,7 +192,7 @@ private final class TalkView: NSView {
 
     private func more() {
         if !talk.answer.isEmpty { text(talk.answer, talk.stage == .failed ? Ink.rose : Ink.body, Face.plain(13)) }
-        for d in talk.diffs.prefix(6) { let p = Line(d.title, d.was.isEmpty ? "new note, press to see it" : d.said + (d.said.isEmpty ? "" : ", ") + "press to see what changed", d.was.isEmpty ? .plus : .eye) { [weak self] in d.was.isEmpty ? self?.onOpen?(d.id) : self?.onSee?(d) }; parts.append((p, p.high)) }
+        for d in talk.diffs.prefix(6) { let p = Line(d.title, d.was.isEmpty ? "new note" : d.said + (d.said.isEmpty ? "" : ", ") + "press to see what changed", d.was.isEmpty ? .plus : .eye) { [weak self] in d.was.isEmpty ? self?.onOpen?(d.id) : self?.onSee?(d) }; parts.append((p, p.high)) }
         if talk.diffs.count > 6 { text("and \(talk.diffs.count - 6) more", Ink.dim, Face.plain(12)) }
         // What it was made from comes after what was made.
         for r in talk.rows { let p = Line(r.title, r.why, .page) { [weak self] in self?.onOpen?(r.id) }; parts.append((p, p.high)) }
@@ -200,6 +202,7 @@ private final class TalkView: NSView {
     private func choice(_ i: Int, _ c: Talk.Choice) {
         text(c.question, c.sent ? Ink.dim : Ink.white, c.sent ? Face.plain(13) : Face.bold(13), gap: 4)
         if c.sent {
+            if c.out { return }
             let n = c.picked.count
             if c.many { text("\(n) picked", Ink.dim, Face.plain(12)) } else if let k = c.picked.first, c.options.indices.contains(k) { text(c.options[k].words, Ink.dim, Face.plain(12)) }
             return
@@ -242,7 +245,7 @@ private final class TalkView: NSView {
         guard talk.choices.indices.contains(i), !talk.choices[i].sent, talk.choices[i].also.indices.contains(k) else { return }
         let c = talk.choices[i]
         talk.choices[i].sent = true
-        talk.choices[i].picked = []
+        talk.choices[i].out = true
         c.also[k].does()
     }
 

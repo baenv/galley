@@ -22,17 +22,24 @@ final class Setup: Pane, NSTextFieldDelegate {
     private lazy var no = Press("cancel", nil, .boxed) { [weak self] in self?.cancel() }
     private var busy = false
 
-    /// The public key a folder like ~/.ssh holds, the usual kinds first. Only names are looked at.
+    private static let usual = ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub", "id_ed25519_sk.pub", "id_ecdsa_sk.pub"]
+    /// The public key a folder like ~/.ssh holds, under one of the names ssh offers by itself. Only names are looked at.
     static func key(in folder: URL) -> URL? {
         let all = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "pub" && !$0.lastPathComponent.hasSuffix("-cert.pub") }
-        func rank(_ u: URL) -> Int { ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"].firstIndex(of: u.lastPathComponent) ?? 3 }
-        return all.min { (rank($0), $0.lastPathComponent) < (rank($1), $1.lastPathComponent) }
+        func rank(_ u: URL) -> Int { usual.firstIndex(of: u.lastPathComponent) ?? usual.count }
+        return all.filter { rank($0) < usual.count }.min { rank($0) < rank($1) }
+    }
+
+    /// A public key is one line of its own kind. Anything else in such a file is not given away.
+    static func shared(_ s: String) -> String? {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.range(of: #"^(sk-)?(ssh|ecdsa)-[\w@.-]+ [A-Za-z0-9+/=]+( [^\r\n]*)?$"#, options: .regularExpression) == nil ? nil : t
     }
 
     private func give() {
-        guard let key, let words = try? String(contentsOf: key, encoding: .utf8) else { say("The key could not be read.", bad: true); return }
+        guard let key, let words = (try? String(contentsOf: key, encoding: .utf8)).flatMap(Setup.shared) else { say("The file of the key does not hold a public key.", bad: true); return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(words.trimmingCharacters(in: .whitespacesAndNewlines), forType: .string)
+        NSPasteboard.general.setString(words, forType: .string)
         NSWorkspace.shared.open(URL(string: "https://github.com/settings/ssh/new")!)
     }
 
@@ -56,7 +63,7 @@ final class Setup: Pane, NSTextFieldDelegate {
             text("All notes and their pictures go to a git repository of yours, every hour and when Galley quits. Whoever can read the repository can read your notes.", Ink.body, 56, 28, h: 60)
             for (n, y) in [("1", CGFloat(116)), ("2", 176), ("3", 236), ("4", 328)] { text(n, Ink.red, y, 28, Face.bold(13)) }
             text("Make an empty, private repository.", Ink.body, 116)
-            text(has ? "This Mac has an SSH key. GitHub has to know it." : "This Mac needs an SSH key. None was found.", Ink.body, 176)
+            text(has ? "This Mac has an SSH key. GitHub has to know it." : "This Mac needs an SSH key. None was found in ~/.ssh.", Ink.body, 176)
             text("Paste the address of the repository, web or SSH.", Ink.body, 236)
             text("Press back up. The first one goes right away.", Ink.body, 328)
             Ink.field.setFill(); CGRect(x: 54, y: 260, width: s.width - 82, height: 32).fill()

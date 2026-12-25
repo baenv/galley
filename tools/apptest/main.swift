@@ -228,7 +228,7 @@ check(until { files() == before }, "it can be thrown away by hand", files()); t1
 open("Meeting")
 
 let t3 = ask("find duplicates")
-check(t3.left > 0 && t3.choices[0].picked == [0] && t3.choices[0].go(1) == "move 1 note to the trash", "one duplicate is ticked, and the button says how much goes", t3.choices[0].picked)
+check(t3.left > 0 && t3.choices[0].picked.isEmpty && t3.choices[0].go(1) == "move 1 note to the trash", "no duplicate is ticked beforehand, and the button says how much goes", t3.choices[0].picked)
 t3.choices[0].options[0].see?()
 check(app.compare != nil, "two notes can be seen side by side before one goes")
 app.compare?.onClose?()
@@ -264,11 +264,12 @@ let all6 = app.store.notes.count, c6 = t6.choices[0], near6 = c6.options.count -
 check(t6.waits && c6.many && near6 > 0 && c6.picked == Set(0..<near6) && c6.options.last!.words == "the other \(all6 - near6) notes" && c6.options.contains { $0.words.hasPrefix("The Heat Equation") }, "the notes it is about are ticked, and the rest are there to be ticked", c6.options)
 check(c6.go(near6) == "send \(near6) note\(near6 == 1 ? "" : "s"), this once" && c6.also.map(\.words) == ["don't send", "always send all"], "it says how many go, and the widest yes stands last", (c6.go(near6), c6.also.map(\.words)))
 check(!FileManager.default.fileExists(atPath: saw.path), "nothing leaves before it is allowed", t6.answer)
-let said6 = t6.answer
-t6.choices[0].sent = true; c6.also[1].does()
+let said6 = t6.answer, less6 = Set(0..<near6).subtracting([0])
+t6.choices[0].picked = less6
+t6.choices[0].sent = true; t6.choices[0].also[1].does()
 check(!app.mayClaude && t6.waits && t6.choices[0].question.contains("all \(all6) notes") && !FileManager.default.fileExists(atPath: saw.path), "always is asked about once more, with how many go", t6.choices.map(\.question))
 pick(t6, 0, [0])
-check(t6.waits && t6.answer == said6 && t6.choices[0].many && t6.choices[0].picked == Set(0..<near6) && !app.mayClaude, "and going back brings the first question back as it was", (t6.answer, t6.choices[0].picked))
+check(t6.waits && t6.answer == said6 && t6.choices[0].many && t6.choices[0].picked == less6 && !app.mayClaude, "and going back brings the first question back with the ticks as they were", (t6.answer, t6.choices[0].picked))
 t6.choices[0].sent = true; c6.also[0].does()
 check(t6.answer == "Nothing was sent." && !FileManager.default.fileExists(atPath: saw.path), "no means no", t6.answer)
 let t7 = ask("write a summary of heat")
@@ -650,6 +651,7 @@ try disk.createDirectory(at: keys, withIntermediateDirectories: true)
 check(Setup.key(in: keys) == nil && Setup.key(in: root.appendingPathComponent("none")) == nil, "without a key it says none was found")
 for n in ["id_rsa", "a.pub", "id_ed25519", "id_ed25519.pub", "id_ed25519-cert.pub"] { try "x".write(to: keys.appendingPathComponent(n), atomically: true, encoding: .utf8) }
 check(Setup.key(in: keys)?.lastPathComponent == "id_ed25519.pub", "only a public key is taken, the usual one first")
+check(Setup.shared("ssh-ed25519 AAAAC3Nz me@mac\n") == "ssh-ed25519 AAAAC3Nz me@mac" && Setup.shared("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n") == nil && Setup.shared("ssh-rsa AAAA\nmore") == nil, "and nothing but a public key is copied")
 
 app.endCompare()
 let size = app.window.frame

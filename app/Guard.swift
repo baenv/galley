@@ -86,7 +86,7 @@ extension App {
         editor.flag(open.map { editor.text.substring(with: $0.range) })
         guard let f = open.first else { strip.over(.secret); return }
         let words = editor.text.substring(with: f.range)
-        strip.ask(.secret, "\(Secrets.hint(words)) looks like a secret\(open.count > 1 ? ", and \(open.count - 1) more" : ""). Keep it in the Keychain of this Mac, with only a name left in the note? Until you decide, the note goes to no backup and not to Claude. If it is not a secret, it may go to both.", [
+        strip.ask(.secret, "\(Secrets.hint(words)) looks like a secret\(open.count > 1 ? ", and \(open.count - 1) more" : ""). Keep it in the Keychain of this Mac, with only a name left in the note? Until you decide, the note goes to no git backup and not to Claude. \(open.count > 1 ? "What is not a secret does not hold it back." : "If it is not a secret, the note may go to both.")", [
             ("keep it in keychain", { [weak self] in
                 guard let self else { return }
                 // Where it was found, and not where the same letters are part of something else.
@@ -104,7 +104,7 @@ extension App {
                 guard let self else { return }
                 left.insert(words)
                 lookForSecrets()
-                strip.say("Until you decide, this note goes to no backup and not to Claude. Galley asks again the next time it starts.")
+                if open.count == 1 { strip.say("Until you decide, this note goes to no git backup and not to Claude. Galley asks again when you open the note after a restart.") }
             })])
     }
 

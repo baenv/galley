@@ -343,8 +343,9 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
             shelf.change(put: texts.map { ($0.id, $0.file, $0.text.text) }, drop: gone) { self.learn($0) }
             backup?.touch()
             // Files that go together come in more than one lot, and one that went long before is no part of it.
-            if !gone.isEmpty { if Date().timeIntervalSince(went) > 5 { vanished = 0 }; went = Date() }
-            vanished = texts.isEmpty ? vanished + gone.filter { self.thrown.remove($0) == nil }.count : 0
+            let others = gone.filter { self.thrown.remove($0) == nil }.count
+            if others > 0 { if Date().timeIntervalSince(went) > 5 { vanished = 0 }; went = Date() }
+            vanished = texts.isEmpty ? vanished + others : 0
             // The others may go after the open one, and its message says how many there were.
             defer { if !gone.isEmpty, !lost.isEmpty { askLost() } }
             for t in texts where t.id == now {

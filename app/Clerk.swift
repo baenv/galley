@@ -257,7 +257,7 @@ extension App {
             close.removeAll { c in out.contains { $0.id == c.more || $0.id == c.less } }
             guard !out.isEmpty || !close.isEmpty else { finish(t, "No two notes say the same."); return }
             if !out.isEmpty {
-                t.choices.append(Talk.Choice(question: out.count == 1 ? "Move this one to the Trash?" : "Which of these may go to the Trash?", options: out.map { o in Talk.Option(words: name(o.id), why: o.why, see: { [weak self] in self?.compare(o.id, o.stay, texts) }) }, many: true, go: { $0 == 0 ? "tick what may go" : "move \($0 == 1 ? "1 note" : "\($0) notes") to the trash" }, picked: out.count == 1 ? [0] : [], also: [(out.count == 1 ? "keep it" : "keep them all", "Nothing is moved", { [weak self] in self?.finish(t, "Nothing was moved.") })]) { [weak self] picked in
+                t.choices.append(Talk.Choice(question: out.count == 1 ? "Tick it if it may go to the Trash." : "Tick what may go to the Trash.", options: out.map { o in Talk.Option(words: name(o.id), why: o.why, see: { [weak self] in self?.compare(o.id, o.stay, texts) }) }, many: true, go: { $0 == 0 ? "move to the trash" : "move \($0 == 1 ? "1 note" : "\($0) notes") to the trash" }, also: [(out.count == 1 ? "keep it" : "keep them all", "Nothing is moved", { [weak self] in self?.finish(t, "Nothing was moved.") })]) { [weak self] picked in
                     guard let self else { return }
                     let ids = picked.map { out[$0].id }
                     throwAway(ids, texts, for: Dictionary(uniqueKeysWithValues: picked.map { (out[$0].id, out[$0].stay) })) { [weak self] gone, left in
@@ -401,24 +401,23 @@ extension App {
             if !rest.isEmpty { options.append(.init(words: near.isEmpty ? "all \(count(rest.count))" : "the other \(count(rest.count))", why: names)) }
             func chosen(_ k: [Int]) -> Set<UInt32> { Set(k.flatMap { $0 < one.count ? [one[one.startIndex + $0]] : rest }) }
             guard !options.isEmpty else { finish(t, "There is no note that could be sent: each seems to hold a secret."); return }
-            let ticks: Set<Int> = !near.isEmpty && one.isEmpty ? [] : one.isEmpty ? [0] : Set(one.indices.map { $0 - one.startIndex })
             t.asks = true
             t.choices = [Talk.Choice(question: "Which notes may Claude read for this?", options: options, many: true,
-                                     go: { _ in "" }, picked: ticks,
+                                     go: { _ in "" }, picked: !near.isEmpty && one.isEmpty ? [] : one.isEmpty ? [0] : Set(one.indices.map { $0 - one.startIndex }),
                                      also: [("don't send", "Nothing leaves this Mac", { [weak self] in self?.finish(t, "Nothing was sent.") }),
-                                            ("always send all", "Asks once more before it does", { [weak self] in guard let self, let c = t.choices.first else { return }; always(sent.count, c, ticks, t) })]) { [weak self] picked in
+                                            ("always send all", "Asks once more before it does", { [weak self] in guard let self, let c = t.choices.first else { return }; always(sent.count, c, t) })]) { [weak self] picked in
                 self?.begin(t)
                 self?.send(t, only: chosen(picked))
             }]
             t.choices[0].go = { [weak t] n in n == 0 ? "tick what to send" : "send \(self.count(chosen(Array(t?.choices.first?.picked ?? [])).count)), this once" }
-            finish(t, "Galley cannot do this one by itself. The text of the notes goes to Anthropic through Claude Code, on your own Claude account." + (held.isEmpty ? "" : " \(count(held.count)) that \(held.count == 1 ? "seems" : "seem") to hold a secret \(held.count == 1 ? "stays" : "stay") here: \(held.prefix(3).map(name).joined(separator: ", "))\(held.count > 3 ? " and \(held.count - 3) more" : "").") + (!near.isEmpty && one.isEmpty ? " What this is about is only in notes that stay here, so nothing is ticked." : "") + " What Claude changes can be undone.")
+            finish(t, "Galley cannot do this one by itself. The text of the notes goes to Anthropic through Claude Code, on your own Claude account." + (held.isEmpty ? "" : " \(count(held.count)) that \(held.count == 1 ? "seems" : "seem") to hold a secret \(held.count == 1 ? "stays" : "stay") here: \(held.prefix(3).map(name).joined(separator: ", "))\(held.count > 3 ? " and \(held.count - 3) more" : "").") + (!near.isEmpty && one.isEmpty ? " What this is about is only in notes that stay here, so nothing is ticked." : "") + " What Claude changes can be undone. To always send all is asked about once more, and can be taken back in the Galley menu.")
         } }
     }
 
     /// A yes for good is worth a second question, which says how much it is and how it ends.
-    private func always(_ n: Int, _ first: Talk.Choice, _ ticks: Set<Int>, _ t: Talk) {
+    private func always(_ n: Int, _ first: Talk.Choice, _ t: Talk) {
         var first = first
-        (first.sent, first.picked) = (false, ticks)
+        (first.sent, first.out) = (false, false)
         let said = t.answer
         t.choices = [Talk.Choice(question: "Send \(n == 1 ? "the 1 note" : "all \(n) notes") now, and every note each time Claude is asked, without asking you?", options: [.init(words: "go back"), .init(words: "yes, always send all")]) { [weak self] picked in
             guard let self else { return }
