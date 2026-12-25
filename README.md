@@ -90,6 +90,10 @@ brew install gitleaks && git config core.hooksPath .githooks
 
 a commit is refused if it holds a secret, a home folder path, your email, a task file or a file over 5 MB. main goes out only when every test has passed on that code. GitHub looks for secrets again.
 
+## licence
+
+[MIT](LICENSE), but for the fonts and hyphenation patterns below.
+
 ## fonts
 
 Latin Modern (GUST Font License), OpenMono (OFL), and Marrow Torn and Marrow Wordmark, both drawn from Anton (OFL). hyphenation patterns from hyph-utf8. the licences are in `fonts/`.

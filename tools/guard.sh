@@ -19,7 +19,8 @@ f=$(git ls-files | sed -nE '/(^|\/)(\.env[^\/]*|credentials[^\/]*)$|\.(pem|key|p
 [ -z "$f" ] || say "files that hold keys" "$f"
 f=$(git grep --cached -lIE '/(Users|home)/[a-z]' || true)
 [ -z "$f" ] || say "the path of a home folder" "$f"
-mail=$(git config user.email || true)
+# --get-all: the address of this repository and the one of the whole Mac.
+mail=$(git config --get-all user.email || true)
 f=$([ -z "$mail" ] || git grep --cached -lIF -e "$mail" || true)
 [ -z "$f" ] || say "your email address" "$f"
 f=$(git ls-files -s | sed -E 's/^[0-9]+ ([0-9a-f]+) [0-9]+/\1/' | git cat-file --batch-check='%(objectsize) %(rest)' | awk '$1 > 5000000')
