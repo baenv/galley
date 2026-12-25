@@ -6,7 +6,7 @@
 | Pictures in notes | beside the notes |
 | History of the notes | `~/Library/Application Support/Galley/history.git`, a git directory outside the notes' folder (`app/Backup.swift`) |
 | Secrets | login Keychain, service `local.galley.secrets`; the note holds `{{secret:name}}` |
-| Index, links, ranks | in memory, made again from the files at each start; never in iCloud |
+| Index | `~/Library/Caches/local.galley/index`, one directory to a folder of notes, readable by the writer only; never in iCloud nor in the backup |
 | Settings | defaults of `local.galley`; the test copy uses `local.galley.dev` |
 | App | `~/Applications/Galley.app`, signed for this Mac only |
 
@@ -16,6 +16,13 @@
 - Before a write, the file's SHA-256 is compared with the text Galley last read or wrote. If it differs, the other text is kept first as a note of its own.
 - iCloud's conflict versions become notes of their own as well.
 - A note that is still in iCloud is listed as "coming" and cannot be typed into until it is here.
+
+## Index
+
+- It has the words, titles and places of all notes, so it says as much as the notes do. It can be deleted at any time: Galley makes it again from the files.
+- `list` names the segments that count, with their SHA-256; `facts` has name, size, date and print of each file. Both are replaced in one step. When anything does not fit, all of it is made again.
+- A word put in the Keychain leaves the index files at once, not at the next merge.
+- A second Galley on the same folder does without the files. A start that brings the app down throws them away.
 
 ## Backup
 

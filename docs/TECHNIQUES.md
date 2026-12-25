@@ -27,20 +27,23 @@ What each one solves for the writer, whether Galley uses it, and why.
 
 | Technique | What the writer gets | Kept | Why |
 |:--|:--|:-:|:--|
-| Inverted index with BM25 [6] | The right note first | yes | `Shelf.search`. A rare word counts more, and a long note does not win by its length. Words in a row, a title that starts so, and unfinished words are weighed on top |
-| Aho-Corasick [7] | Titles become links by themselves | yes | `engine/names.blood`. The text is read once, however many titles there are. Titles that half the notes use as a word are left out |
-| TF-IDF with cosine [8] | "Related" notes without a link, and the word they share | yes | `Shelf.kin`, on the index that is there already |
-| PageRank [9] | Notes that others lead to come first | yes | `Shelf.walk`. In search it only decides between near equals: a tenth of a logarithm |
+| Inverted index with BM25 [6] | The right note first | yes | `engine/quest.blood`. A rare word counts more, and a long note does not win by its length. Words in a row, a title that starts so, and unfinished words are weighed on top |
+| Block-Max WAND [12] | An answer while typing, with 100,000 notes | yes | Each block of a list says what a note in it can be worth at most, so blocks that cannot reach the best 40 are stepped over. The best 40 stay the same to the order, which `tools/bigtest.sh` checks |
+| Finite state transducer [13] | Unfinished words at once | yes | `engine/fst.blood`. All words of a segment as one small graph, read where it lies in the file |
+| Segments that never change, merged by size (LSM) [14] | A start that reads only what changed | yes | `engine/segment.blood`, `app/Shelf.swift`. A save writes a few kilobytes. The files stay the notes: the index is checked by its prints and thrown away when anything is wrong with it |
+| Hashes of the beginnings of titles | Titles become links by themselves | yes | `engine/names.blood`. A title starts and ends with a word, so one look into a table at the end of a word is enough. Titles that a third of the notes use as a word are left out |
+| Aho-Corasick [7] | The same | no | It was used first. Its table has a row for each letter of each title, so it had to stop at about 10,000 titles |
+| TF-IDF with cosine [8] | "Related" notes without a link, and the word they share | yes | `Index.related`, for the 24 notes that share the most of its heaviest words |
+| PageRank [9] | Notes that others lead to come first | no | It has to walk all links again after each save, and only decided between near equals |
 | Word vectors from a model | Related notes without a common word | no | A download of many megabytes, and it cannot say why two notes are related |
-| An index kept in a file | A faster start | no | It would have to be kept true to files that other Macs change. Making it again is quick and never wrong |
 
 ## Duplicates and combining
 
 | Technique | What the writer gets | Kept | Why |
 |:--|:--|:-:|:--|
-| Shingles, runs of five words [10] | "Says the same" and "all of it stands in" | yes | `Shelf.twins`. Resemblance and containment answer two different questions a writer has. The runs only find the pair: whether nothing would be lost is asked of every paragraph, to the letter, because `a + b` and `a - b` are the same words |
+| Shingles, runs of five words [10] | "Says the same" and "all of it stands in" | yes | `Pile.twins`. Resemblance and containment answer two different questions a writer has. The runs only find the pair: whether nothing would be lost is asked of every paragraph, to the letter, because `a + b` and `a - b` are the same words |
 | MinHash [10] | The same for millions of texts | no | It estimates. One person's notes are few enough to count every shared run |
-| Dropping repeated paragraphs by their words | A combined note without repeats | yes | `engine/wish.blood`. The first of each stays, and the answer says how many were left out |
+| Dropping repeated paragraphs by their words | A combined note without repeats | yes | `engine/pile.blood`. The first of each stays, and the answer says how many were left out |
 
 ## Files
 
@@ -65,3 +68,6 @@ What each one solves for the writer, whether Galley uses it, and why.
 9. S. Brin, L. Page, [The Anatomy of a Large-Scale Hypertextual Web Search Engine](https://www.ics.uci.edu/~djp3/classes/2008_01_01_INF141/Materials/brin1998.pdf), 1998
 10. A. Z. Broder, [On the Resemblance and Containment of Documents](https://www.cs.princeton.edu/courses/archive/spring13/cos598C/broder97resemblance.pdf), 1997
 11. Apple, [iCloud File Management](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/iCloud/iCloud.html)
+12. S. Ding, T. Suel, [Faster Top-k Document Retrieval Using Block-Max Indexes](https://doi.org/10.1145/2009916.2010048), 2011
+13. S. Mihov, D. Maurel, [Direct Construction of Minimal Acyclic Subsequential Transducers](https://doi.org/10.1007/3-540-44674-5_18), 2001
+14. P. O'Neil and others, [The Log-Structured Merge-Tree](https://doi.org/10.1007/s002360050048), 1996
