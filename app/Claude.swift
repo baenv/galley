@@ -106,7 +106,7 @@ final class Claude {
                 case "Read": tell(.step("reading \(file)"))
                 case "Edit", "Write": tell(.step("changing \(file)"))
                 case "Grep": tell(.step("looking for \(i["pattern"] as? String ?? "words")"))
-                case "Glob": tell(.step("looking through the notes"))
+                case "Glob": tell(.step("looking for the right notes"))
                 default: tell(.step("thinking"))
                 }
             }

@@ -260,11 +260,11 @@ let saw = root.appendingPathComponent("saw")
 setenv("GALLEY_SAW", saw.path, 1)
 until { app.hasClaude }
 let t6 = ask("write a summary of heat")
-let all6 = app.store.notes.count, c6 = t6.choices[0], near6 = c6.options.count - 1
-check(t6.waits && c6.many && near6 > 0 && c6.picked == Set(0..<near6) && c6.options.last!.words == "the other \(all6 - near6) notes" && c6.options.contains { $0.words.hasPrefix("The Heat Equation") }, "the notes it is about are ticked, and the rest are there to be ticked", c6.options)
+let all6 = app.store.notes.count, c6 = t6.choices[0], near6 = c6.group?.from ?? 0
+check(t6.waits && c6.many && near6 > 0 && c6.picked == Set(0..<near6) && c6.group?.words == "the other \(all6 - near6) notes" && c6.options.count == all6 && c6.options.contains { $0.words.hasPrefix("The Heat Equation") }, "the notes it is about are ticked, and the rest are there to be ticked", c6.options)
 check(c6.go(near6) == "send \(near6) note\(near6 == 1 ? "" : "s"), this once" && c6.also.map(\.words) == ["don't send", "always send all"], "it says how many go, and the widest yes stands last", (c6.go(near6), c6.also.map(\.words)))
 check(!FileManager.default.fileExists(atPath: saw.path), "nothing leaves before it is allowed", t6.answer)
-let said6 = t6.answer, less6 = Set(0..<near6).subtracting([0])
+let said6 = t6.answer, less6 = Set(0..<near6).subtracting([0]).union([near6])
 t6.choices[0].picked = less6
 t6.choices[0].sent = true; t6.choices[0].also[1].does()
 check(!app.mayClaude && t6.waits && t6.choices[0].question.contains("all \(all6) notes") && !FileManager.default.fileExists(atPath: saw.path), "always is asked about once more, with how many go", t6.choices.map(\.question))
@@ -292,6 +292,27 @@ check(until { t8.stop != nil && t8.step != "copying the notes" }, "it can be sto
 t8.stop?()
 check(t8.stage == .stopped && t8.answer.hasPrefix("Stopped"), "stop", t8.answer)
 app.mayClaude = false
+
+// The rest of the notes, one by one
+
+app.ask("slow summary of heat")
+until { app.chat.talks.last!.waits }
+let each = app.chat.talks.last!, ways = each.choices[0].options, near = each.choices[0].group!.from
+func rows(_ v: NSView) -> [String] { ((v as? NSControl)?.accessibilityLabel().map { [$0] } ?? []) + v.subviews.flatMap(rows) }
+let last = ways.last!.words, folded = rows(app.chat).count
+func inside(_ v: NSView) -> [NSView] { v.subviews + v.subviews.flatMap(inside) }
+_ = inside(app.chat).compactMap { $0 as? Press }.first { $0.words == "show each" }?.accessibilityPerformPress()
+let lines = rows(app.chat)
+check(each.choices[0].wide && lines.count >= folded + ways.count - near && lines.contains(last), "the rest of the notes can be seen one by one", (folded, lines.count, ways.count, near))
+each.choices[0].picked = [0, ways.count - 1]
+app.chat.show(each)
+let only: Set<String> = [ways[0].words, last]
+_ = inside(app.chat).compactMap { $0 as? Press }.first { $0.words == "send 2 notes, this once" }?.accessibilityPerformPress()
+until(20) { !app.running.isEmpty }
+let copied = app.running.keys.first.flatMap { FileManager.default.enumerator(atPath: $0.path)?.allObjects as? [String] } ?? []
+let given: Set<String> = Set((each.used ?? []).map { app.name($0) })
+check(given == only && copied.filter { $0.hasSuffix(".md") }.count == 2, "Claude is given the notes that were ticked one by one, and no other", (given, only, copied))
+each.stop?()
 
 // Files
 
@@ -675,6 +696,17 @@ press("undo")
 check(page.string.contains("First words."), "and an undo brings them back")
 press("save this one again")
 check(until { files() == ["Lost one"] && app.now == id("Lost one") && page.isEditable && page.string.contains("First words.") }, "saved, it is a note again", files())
+
+let (neat, marks) = Shelf.tidy("down the gradient, q = -k \\nabla u and heat 1 80 41 2 62 40 bar", [39, 43])
+check(neat == "down the gradient, q = -k \u{2207}u and heat ... bar" && String(Array(neat)[marks[0]..<marks[1]]) == "heat", "an excerpt shows signs as signs, no rows of a table, and marks the same word", (neat, marks))
+check(Shelf.tidy("in 2024 heat 5", [8, 12]).0 == "in 2024 heat 5" && Shelf.tidy("\\unknown x", []).0 == "\\unknown x", "and is otherwise as it was")
+let half = "this says \\frac{\\partial u}{\\partial t} = \\frac{x_{1}}{2} k and \\par"
+check(Shelf.tidy(half, [], cut: true).0 == "this says \u{2202}u/\u{2202}t = x_{1}/2 k and ...", "a fraction reads on one line, and a cut excerpt ends with a whole word", Shelf.tidy(half, [], cut: true).0)
+let sums = "\\frac{a+b}{c} and \\frac{1}{2m} but \\frac{1}{2}"
+check(Shelf.tidy(sums, []).0 == "(a+b)/c and 1/(2m) but 1/2", "a fraction on one line says the same", Shelf.tidy(sums, []).0)
+check(Shelf.tidy("this says \\frac{\\partial u}{\\par", [], cut: true).0 == "this says ...", "and half a one is left out", Shelf.tidy("this says \\frac{\\partial u}{\\par", [], cut: true).0)
+check(Shelf.tidy("\\nabla u", [1, 6]) == ("\u{2207}u", [0, 1]) && Shelf.tidy("call 090 123 45 67", []).0 == "call 090 123 45 67", "a found sign stays marked, and a telephone number stays")
+check(Shelf.tidy("warm heat", [5, 9], cut: true) == ("warm heat ...", [5, 9]), "but never loses the word that was found")
 
 // Quitting
 

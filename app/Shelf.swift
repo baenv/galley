@@ -196,12 +196,70 @@ final class Shelf {
         }
     }
 
+    private static let signs = ["alpha": "\u{3b1}", "beta": "\u{3b2}", "gamma": "\u{3b3}", "delta": "\u{3b4}", "epsilon": "\u{3b5}", "varepsilon": "\u{3b5}", "theta": "\u{3b8}", "lambda": "\u{3bb}", "mu": "\u{3bc}", "pi": "\u{3c0}", "rho": "\u{3c1}", "sigma": "\u{3c3}", "tau": "\u{3c4}", "phi": "\u{3c6}", "varphi": "\u{3c6}", "psi": "\u{3c8}", "omega": "\u{3c9}", "Gamma": "\u{393}", "Delta": "\u{394}", "Sigma": "\u{3a3}", "Phi": "\u{3a6}", "Omega": "\u{3a9}", "nabla": "\u{2207}", "partial": "\u{2202}", "infty": "\u{221e}", "sum": "\u{2211}", "int": "\u{222b}", "cdot": "\u{b7}", "times": "\u{d7}", "le": "\u{2264}", "leq": "\u{2264}", "ge": "\u{2265}", "geq": "\u{2265}", "neq": "\u{2260}", "approx": "\u{2248}", "to": "\u{2192}", "in": "\u{2208}"]
+
+    /// An excerpt to be read at a glance: common signs of formulas as signs, and long rows of numbers, which are a
+    /// table without its lines, left out. One that was `cut` ends with a whole word. The marks move along; what holds
+    /// one stays.
+    static func tidy(_ s: String, _ marks: [Int], cut: Bool = false) -> (String, [Int]) {
+        var c = Array(s)
+        if cut, let end = c.lastIndex(where: \.isWhitespace), end > 0, !marks.contains(where: { $0 > end }) { c.removeSubrange(end...) }
+        var out: [Character] = [], at = [Int](repeating: 0, count: c.count + 1), i = 0
+        func number(_ from: Int) -> Int? {
+            var k = from
+            while k < c.count, !c[k].isWhitespace { guard c[k].isNumber || ".,-%".contains(c[k]) else { return nil }; k += 1 }
+            return k > from && c[from..<k].contains(where: \.isNumber) ? k : nil
+        }
+        // What stands for the braces of fractions: nothing, or brackets where one line would say something else.
+        var braces: [Int: String] = [:]
+        func close(_ open: Int) -> Int? {
+            guard open < c.count, c[open] == "{" else { return nil }
+            var deep = 0
+            for k in open..<c.count { if c[k] == "{" { deep += 1 } else if c[k] == "}" { deep -= 1; if deep == 0 { return k } } }
+            return nil
+        }
+        func fraction(_ open: Int) -> Bool {
+            guard let mid = close(open), let end = close(mid + 1) else { return false }
+            let over = String(c[(open + 1)..<mid]), under = String(c[(mid + 2)..<end])
+            let sum = over.contains { "+-=/".contains($0) } || over.contains("frac")
+            let one = under.range(of: #"^(\\partial\s*|d)?([\d.]+|[A-Za-z]|\\[A-Za-z]+\s*)([_^](\{[^{}]*\}|\w))*$"#, options: .regularExpression) != nil
+            braces[open] = sum ? "(" : ""; braces[mid] = sum ? ")/" : "/"
+            braces[mid + 1] = one ? "" : "("; braces[end] = one ? "" : ")"
+            return true
+        }
+        func put(_ words: String, _ to: Int) { for k in i..<to { at[k] = out.count }; out += words; i = to }
+        while i < c.count {
+            if c[i] == "\\" {
+                var k = i + 1
+                while k < c.count, c[k].isASCII, c[k].isLetter { k += 1 }
+                let command = String(c[(i + 1)..<k])
+                if ["frac", "dfrac", "tfrac"].contains(command), k < c.count {
+                    if fraction(k) { put("", k); continue }
+                    // Half a fraction says nothing.
+                    if cut, !marks.contains(where: { $0 > i }) { put("", c.count); break }
+                }
+                if let sign = signs[command] { put(sign, k); if k < c.count - 1, c[k] == " " { put("", k + 1) }; continue }
+            }
+            if let brace = braces[i] { put(brace, i + 1); continue }
+            if i == 0 || c[i - 1].isWhitespace {
+                var n = 0, k = i, end = i
+                while let e = number(k) { n += 1; end = e; k = e; while k < c.count, c[k].isWhitespace { k += 1 } }
+                if n > 5, !marks.contains(where: { $0 >= i && $0 < end }) { put("...", end); continue }
+            }
+            at[i] = out.count
+            out.append(c[i]); i += 1
+        }
+        at[c.count] = out.count
+        if cut { while out.last?.isWhitespace == true { out.removeLast() }; out += " ..." }
+        return (String(out), marks.map { at[min($0, c.count)] })
+    }
+
     /// The best 40. `every` finds them by weighing every note, for the checks, and leaves their texts alone.
     func search(_ words: String, every: Bool = false, then: @escaping ([Hit]) -> Void) {
         hand.run { [self] in
             let q = Data(words.utf8)
             var hits = read(with { a, n, t, tn in q.bytes { galley_index_search(index, a, n, t, tn, $0, $1, 40, every ? 1 : 0) } }, [Hit]())
-            struct Cutting: Decodable { var snippet = "", marks: [Int] = [] }
+            struct Cutting: Decodable { var snippet = "", marks: [Int] = [], cut = false }
             for i in hits.indices where !every {
                 guard var t = says(hits[i].id) else { continue }
                 // The title stands above it already.
@@ -209,7 +267,7 @@ final class Shelf {
                 let c = read(q.bytes { p, n in t.bytes { galley_index_snippet(index, p, n, $0, $1) } }, Cutting())
                 // It begins with a word, and the marks move along.
                 let blank = c.snippet.prefix(while: \.isWhitespace).count
-                (hits[i].snippet, hits[i].marks) = (String(c.snippet.dropFirst(blank)), c.marks.map { max(0, $0 - blank) })
+                (hits[i].snippet, hits[i].marks) = Shelf.tidy(String(c.snippet.dropFirst(blank)), c.marks.map { max(0, $0 - blank) }, cut: c.cut)
             }
             DispatchQueue.main.async { then(hits) }
         }

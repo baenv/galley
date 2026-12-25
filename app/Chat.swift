@@ -7,8 +7,12 @@ final class Talk {
     /// Something to decide: with a button for each option, or by ticking any number of them, and then `go` names the
     /// button that sends them.
     struct Choice { let question: String; var options: [Option], many = false, go: (Int) -> String = { _ in "" }, picked: Set<Int> = [], sent = false
+        /// How many of a group are shown one by one.
+        static let most = 100
         /// Ways out that need no ticks, as buttons after the one that sends them.
         var also: [(words: String, tip: String, does: () -> Void)] = []
+        /// The options from here on are one row, ticked together, until somebody wants to see each.
+        var group: (from: Int, words: String, why: String)?, wide = false
         /// Whether it is about what was just done: then it is no less done when nobody answers, and it goes with an undo.
         var after = false
         /// Whether one of the ways out was taken, and not what is ticked.
@@ -60,8 +64,8 @@ final class Chat: Pane {
     let box = Box("ask about your notes", hint: "⌘K", icon: .voice)
     private(set) var talks: [Talk] = []
     var open = false { didSet { fold.words = open ? "hide answers" : "show answers"; onSize?() } }
-    private lazy var fold = Press("show answers", nil, .quiet, tip: "Hide or show the answers") { [weak self] in self?.open.toggle() }
-    private let scroll = NSScrollView(), list = Rolls()
+    private lazy var fold = Press("show answers", nil, .boxed, tip: "Hide or show the answers") { [weak self] in self?.open.toggle() }
+    private let scroll = NSScrollView(), list = Rolls(), edge = Fade()
     private var views: [TalkView] = []
     private static let head: CGFloat = 52
 
@@ -72,7 +76,9 @@ final class Chat: Pane {
         scroll.hasVerticalScroller = true
         scroll.scrollerStyle = .overlay
         scroll.scrollerKnobStyle = .light
-        for v in [box, fold, scroll] { addSubview(v) }
+        for v in [box, fold, scroll, edge] { addSubview(v) }
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: nil) { [weak self] _ in self?.dim() }
         box.holders = ["ask: format, combine, find duplicates, or anything about your notes", "format, combine, or ask about your notes", "format, combine, or ask", "ask about your notes"]
         box.onEnter = { [weak self] in
             guard let self else { return }
@@ -99,7 +105,7 @@ final class Chat: Pane {
         // The button stands beside the column when there is room, and takes some of it when there is none.
         let beside = column.x + column.width + 14 + f <= s.width - 16
         box.frame = CGRect(x: column.x, y: 10, width: max(80, column.width - (beside || f == 0 ? 0 : f + 14)), height: 32)
-        fold.frame = CGRect(x: box.frame.maxX + 14, y: 14, width: f, height: 24)
+        fold.frame = CGRect(x: box.frame.maxX + 14, y: 12, width: f, height: 28)
         scroll.isHidden = !open || talks.isEmpty
         scroll.frame = CGRect(x: 0, y: Chat.head, width: s.width, height: max(0, s.height - Chat.head))
         pile()
@@ -111,7 +117,11 @@ final class Chat: Pane {
         var y: CGFloat = 6
         for v in views.reversed() { let h = v.fit(column.width); v.frame = CGRect(x: column.x, y: y, width: column.width, height: h); y += h + (v.folded ? 6 : 16) }
         list.setFrameSize(CGSize(width: w, height: y))
+        edge.frame = CGRect(x: 0, y: scroll.frame.maxY - 20, width: w - 14, height: 20)
+        dim()
     }
+    /// The last line fades where more follows below.
+    private func dim() { edge.isHidden = scroll.isHidden || scroll.contentView.bounds.maxY >= list.frame.height - 8 }
 
     func add(_ t: Talk) {
         talks.append(t)
@@ -200,6 +210,8 @@ private final class TalkView: NSView {
     }
 
     private func choice(_ i: Int, _ c: Talk.Choice) {
+        // What it is about stands apart from what was done.
+        if i == 0, !talk.rows.isEmpty || !talk.diffs.isEmpty { parts.append((NSView(), { _ in 8 })) }
         text(c.question, c.sent ? Ink.dim : Ink.white, c.sent ? Face.plain(13) : Face.bold(13), gap: 4)
         if c.sent {
             if c.out { return }
@@ -208,12 +220,21 @@ private final class TalkView: NSView {
             return
         }
         if c.many {
-            for (k, o) in c.options.enumerated() {
-                let on = c.picked.contains(k), p = Line(o.words, o.why, on ? .tick : .box, see: o.see) { [weak self] in self?.pick(i, k) }
-                p.ticks = true
-                p.short = c.options.count > 3
-                p.lit = on
-                parts.append((p, p.high))
+            let from = c.group?.from ?? c.options.count, rest = from..<c.options.count
+            func line(_ on: Bool, _ p: Line) { p.ticks = true; p.short = from > 3 || c.wide; p.lit = on; parts.append((p, p.high)) }
+            func each(_ k: Int) { let o = c.options[k], on = c.picked.contains(k); line(on, Line(o.words, o.why, on ? .tick : .box, see: o.see.map { ("compare", $0) }) { [weak self] in self?.pick(i, k) }) }
+            for k in 0..<from { each(k) }
+            if let g = c.group, !rest.isEmpty {
+                let some = c.picked.filter(rest.contains).count, on = some == rest.count
+                line(on, Line(g.words, some == 0 || on ? g.why : "\(some) of \(rest.count) ticked", on ? .tick : .box, see: (c.wide ? "hide them" : "show each", { [weak self] in self?.talk.choices[i].wide.toggle(); self?.onChange?() })) { [weak self] in
+                    guard let self, talk.choices.indices.contains(i), !talk.choices[i].sent else { return }
+                    if on { talk.choices[i].picked.subtract(rest) } else { talk.choices[i].picked.formUnion(rest) }
+                    onChange?()
+                })
+                if c.wide {
+                    for k in rest.prefix(Talk.Choice.most) { each(k) }
+                    if rest.count > Talk.Choice.most { text("The other \(rest.count - Talk.Choice.most) are only ticked all together.", Ink.dim, Face.plain(12)) }
+                }
             }
             let b = Press(c.go(c.picked.count), nil, .main) { [weak self] in self?.send(i) }
             b.isEnabled = !c.picked.isEmpty
@@ -348,9 +369,9 @@ private final class Line: NSControl {
     var lit = false { didSet { needsDisplay = true; setAccessibilityValue(ticks ? (lit ? 1 : 0) as Any : lit ? "picked" : "") } }
     private var near = false { didSet { needsDisplay = true } }
 
-    init(_ words: String, _ why: String?, _ icon: Icon, see: (() -> Void)? = nil, _ does: @escaping () -> Void) {
+    init(_ words: String, _ why: String?, _ icon: Icon, see: (words: String, does: () -> Void)? = nil, _ does: @escaping () -> Void) {
         (self.words, self.why, self.icon, self.does) = (words, why, icon, does)
-        self.see = see.map { f in Press("compare", .eye, .quiet, tip: "See both side by side", f) }
+        self.see = see.map { f in Press(f.words, .eye, .quiet, tip: f.words == "compare" ? "See both side by side" : nil, f.does) }
         super.init(frame: .zero)
         setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityLabel(why.map { "\(words), \($0)" } ?? words)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))

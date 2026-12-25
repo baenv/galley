@@ -61,6 +61,9 @@ test "search follows what is written again, renamed and taken out" {
 test "the part of a note that answers best" {
     let c = snippet_of("yeast", std.bytes.of_str(FIVE[3].2))
     assert c.marks.len() == 2 && c.snippet.contains("salt and yeast")
+    assert !snippet_of("wiki", std.bytes.of_str("Good source: [Wiki](https://example.org/x)\n\n")).cut
+    let long = "and more words ".repeat(20)
+    assert snippet_of("more", std.bytes.of_str(long)).cut
 }
 
 test "links are seen from the other side" {
@@ -119,7 +122,7 @@ test "the notes a request is about" {
 
 test "a note that only names a thing is not about it" {
     let s = Drawer.new()
-    let long = "One day we went to the sea and it rained. "
+    let long = "and more words ".repeat(20)
     for _ in 0..4 { long = "$long$long" }
     s.put(1, "a", std.bytes.of_str("# Trip\n\n${long}The heat came back."))
     assert ids(s.meant("heat", 1)) == [1]

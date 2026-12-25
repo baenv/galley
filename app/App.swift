@@ -160,7 +160,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         side.place = { [weak self] _, s in self?.placeSide(s) }
 
         format = Press("format", .needle, .main, tip: "Give the lines of this note their marks, words untouched (Shift Command F)") { [weak self] in self?.formatNote(nil) }
-        auto = Press("format as i type", nil, .quiet, tip: "Marks are added a moment after you stop typing. Undo takes them off.") { [weak self] in self?.toggleTyping(nil) }
+        auto = Press("format when i pause", nil, .quiet, tip: "Marks are added a moment after you stop typing. Undo takes them off.") { [weak self] in self?.toggleTyping(nil) }
         pdfs = Press("save pdf", .page, .boxed, tip: "This note as a PDF, black on white (Command E)") { [weak self] in self?.savePDF(nil) }
         texs = Press("save tex", .braces, .boxed, tip: "This note as a LaTeX file (Shift Command E)") { [weak self] in self?.saveTeX(nil) }
         notes = Press("notes", .rows, .boxed, tip: "Show the list of notes (Control Command S)") { [weak self] in self?.toggleSide(nil) }
@@ -206,7 +206,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         // With the notes hidden, the window's own buttons stand here, and the one that brings the notes back.
         notes.isHidden = !side.isHidden
         func lay(_ short: Bool) -> CGFloat {
-            for (b, long, brief) in [(auto!, "format as i type", "auto-format"), (pdfs!, "save pdf", "pdf"), (texs!, "save tex", "tex")] { let w = short ? brief : long; if b.words != w { b.words = w } }
+            for (b, long, brief) in [(auto!, "format when i pause", "auto-format"), (pdfs!, "save pdf", "pdf"), (texs!, "save tex", "tex")] { let w = short ? brief : long; if b.words != w { b.words = w } }
             var x: CGFloat = 28
             if side.isHidden { let w = notes.intrinsicContentSize.width; notes.frame = CGRect(x: 92, y: 14, width: w, height: 28); x = 92 + w + 10 }
             // With the list its button is away as well.
@@ -222,7 +222,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         if lay(false) < 110 { _ = lay(true) }
         auto.isHidden = auto.frame.maxX + 12 > pdfs.frame.minX
         let from = auto.frame.maxX + 12
-        counts.frame = CGRect(x: from, y: 19, width: max(0, pdfs.frame.minX - 18 - from), height: 18)
+        counts.frame = CGRect(x: from, y: 21, width: max(0, pdfs.frame.minX - 18 - from), height: 18)
         showCounts()
         let h = strip.wanted
         let c = chat.wanted(s.height)
@@ -273,7 +273,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         sill.frame = CGRect(x: 0, y: list.frame.maxY - 26, width: s.width - 14, height: 26)
         sill.isHidden = !list.goesOn
         place_.frame = CGRect(x: 42, y: s.height - 46, width: s.width - 56, height: 16)
-        move.frame = CGRect(x: 42, y: s.height - 30, width: min(move.intrinsicContentSize.width, s.width - 50), height: 22)
+        move.frame = CGRect(x: 44, y: s.height - 30, width: min(move.intrinsicContentSize.width, s.width - 50), height: 22)
     }
 
     func splitView(_ v: NSSplitView, constrainMinCoordinate p: CGFloat, ofSubviewAt i: Int) -> CGFloat { 210 }
@@ -1058,7 +1058,7 @@ final class App: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemVa
         menu("File", [("New Note", #selector(newNote(_:)), "c n"), ("", nil, ""), ("Save PDF", #selector(savePDF(_:)), "c e"), ("Save LaTeX File", #selector(saveTeX(_:)), "cs e"), ("", nil, ""), ("Show Note in Finder", #selector(finder(_:)), ""), ("Show Notes Folder", #selector(folder(_:)), ""), ("", nil, ""), ("Back Up Now", #selector(backUp(_:)), ""), ("Set Up Backup", #selector(setUpBackup(_:)), ""), ("Move Notes to iCloud Drive", #selector(moveNotes(_:)), ""), ("", nil, ""), ("Move Note to Trash", #selector(trash(_:)), "")])
         menu("Edit", [("Undo", Selector(("undo:")), "c z"), ("Redo", Selector(("redo:")), "cs z"), ("", nil, ""), ("Cut", #selector(NSText.cut(_:)), "c x"), ("Copy", #selector(NSText.copy(_:)), "c c"), ("Paste", #selector(NSText.paste(_:)), "c v"), ("Select All", #selector(NSText.selectAll(_:)), "c a"), ("", nil, ""), ("Hide Selection in Keychain", #selector(hideSelection(_:)), "cs h"), ("", nil, ""), ("Ask Galley", #selector(askGalley(_:)), "c k"), ("Search All Notes", #selector(findNotes(_:)), "cs o"), ("Find in This Note", #selector(NSTextView.performFindPanelAction(_:)), "c f")])
         bar.items.last?.submenu?.items.last?.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
-        menu("Format", [("Format Note", #selector(formatNote(_:)), "cs f"), ("Format as I Type", #selector(toggleTyping(_:)), ""), ("", nil, ""), ("Suggest Formulas", #selector(toggleIdeas(_:)), ""), ("Use Suggested Formula", #selector(useIdea(_:)), "c \r")])
+        menu("Format", [("Format Note", #selector(formatNote(_:)), "cs f"), ("Format When I Pause", #selector(toggleTyping(_:)), ""), ("", nil, ""), ("Suggest Formulas", #selector(toggleIdeas(_:)), ""), ("Use Suggested Formula", #selector(useIdea(_:)), "c \r")])
         menu("View", [("Hide Notes", #selector(toggleSide(_:)), "tc s"), ("", nil, ""), ("Larger Text", #selector(larger(_:)), "c +"), ("Smaller Text", #selector(smaller(_:)), "c -"), ("Normal Size", #selector(fits(_:)), "c 0")])
         menu("Window", [("Minimize", #selector(NSWindow.performMiniaturize(_:)), "c m"), ("Zoom", #selector(NSWindow.performZoom(_:)), ""), ("Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "tc f")])
         for t in ["Window"] { NSApp.windowsMenu = bar.items.first { $0.submenu?.title == t }?.submenu }

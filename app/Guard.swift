@@ -142,7 +142,7 @@ extension App {
         // And when it did not, the note is still written now, and not only once the typing pauses.
         save()
         guard let id = now else { return }
-        strip.say("It is in the Keychain of this Mac now. The note only holds its name\(places.count > 1 ? ", in \(places.count) places" : ""). Press the name to copy or see it.", ("undo", { [weak self, old] in self?.bringOut(name, words, id, old) }), about: .kept)
+        strip.say("It is in the Keychain now, and its name in the note\(places.count > 1 ? ", in \(places.count) places" : ""). Press the name to copy or see it.", ("undo", { [weak self, old] in self?.bringOut(name, words, id, old) }), about: .kept)
         guard let file = store.url(id)?.lastPathComponent else { return }
         backup?.knew(words, in: file) { [weak self] yes in
             if yes { self?.strip.say("An earlier version of this note, with the secret in it, is in the backup already and stays in its history. Change that password or key where it is used.") }

@@ -220,7 +220,16 @@ final class List: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
                 t.draw(at: CGPoint(x: w - right - tw, y: 9))
                 title.name(ink, Face.plain(13)).draw(in: CGRect(x: left, y: 7, width: w - left - right - tw - 10, height: 18))
             case .hit(let h):
-                h.title.name(chosen || near ? Ink.white : Ink.body, Face.plain(13)).draw(in: CGRect(x: left, y: 7, width: w - left - right, height: 18))
+                let t = NSMutableAttributedString(attributedString: h.title.name(chosen || near ? Ink.white : Ink.body, Face.plain(13))), name = h.title as NSString, all = Array(h.snippet)
+                for k in stride(from: 0, to: h.marks.count - 1, by: 2) where h.marks[k] < h.marks[k + 1] && h.marks[k + 1] <= all.count {
+                    let word = String(all[h.marks[k]..<h.marks[k + 1]])
+                    func next(_ from: Int) -> NSRange { name.range(of: word, options: [.caseInsensitive, .diacriticInsensitive], range: NSRange(location: from, length: name.length - from)) }
+                    var r = next(0)
+                    // Only where a word begins.
+                    while r.location != NSNotFound, r.location > 0, name.substring(with: name.rangeOfComposedCharacterSequence(at: r.location - 1)).first.map({ $0.isLetter || $0.isNumber }) == true { r = next(NSMaxRange(r)) }
+                    if r.location != NSNotFound { t.addAttribute(.foregroundColor, value: Ink.coral, range: r) }
+                }
+                t.draw(in: CGRect(x: left, y: 7, width: w - left - right, height: 18))
                 let s = NSMutableAttributedString(attributedString: h.snippet.ink(Ink.faint, Face.plain(11)))
                 let chars = Array(h.snippet)
                 for k in stride(from: 0, to: h.marks.count - 1, by: 2) where h.marks[k] < h.marks[k + 1] && h.marks[k + 1] <= chars.count {

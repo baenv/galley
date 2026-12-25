@@ -23,13 +23,16 @@ extension App {
     func name(_ id: UInt32) -> String {
         let file = store.notes[id]?.name ?? "Untitled"
         guard let title = id == now ? pageTitle ?? titles[id]?.title : titles[id]?.title, !Store.isUntitled(title) else { return file }
-        return title != file && called[title, default: 0] > (titles[id]?.title == title ? 1 : 0) ? "\(title) (\(file))" : title
+        return title != file && called[title, default: 0] > (titles[id]?.title == title ? 1 : 0) ? both(title, file) : title
     }
     /// The same for the list, which shows the title that was last saved.
     func entry(_ n: Store.Note) -> String {
         guard let t = titles[n.id]?.title, !Store.isUntitled(t) else { return n.id == now ? firstWords ?? n.name : n.name }
-        return t != n.name && called[t, default: 0] > 1 ? "\(t) (\(n.name))" : t
+        return t != n.name && called[t, default: 0] > 1 ? both(t, n.name) : t
     }
+    /// The file alone says enough when the title is the beginning of it, as in a copy, and no other note has
+    /// it for a title.
+    func both(_ title: String, _ file: String) -> String { file.hasPrefix(title) && called[file] == nil ? file : "\(title) (\(file))" }
     private func count(_ n: Int, _ one: String = "note", _ many: String? = nil) -> String { "\(n) \(n == 1 ? one : many ?? one + "s")" }
 
     // MARK: Changing notes
@@ -127,10 +130,10 @@ extension App {
         t.answer = answer
         t.stage = .done
         t.stop = nil
-        t.diffs = d.edits.enumerated().map { k, e in Talk.Diff(id: e.id, title: name(e.id), was: e.was, to: e.to, said: k > 5 ? "" : what == "format" ? "only marks and line breaks" : Compare.moved(e.was, e.to)) } + d.made.map { Talk.Diff(id: $0.id, title: name($0.id), was: "", to: $0.text) }
+        t.diffs = d.made.map { Talk.Diff(id: $0.id, title: name($0.id), was: "", to: $0.text) } + d.edits.enumerated().map { k, e in Talk.Diff(id: e.id, title: name(e.id), was: e.was, to: e.to, said: k > 5 || what == "format" ? "" : Compare.moved(e.was, e.to)) }
         t.used?.formUnion(d.made.map(\.id))
         // Formatting may have given it a title.
-        if t.on != nil, let d = t.diffs.first { t.on = d.title }
+        if t.on != nil, let d = t.diffs.first(where: { !$0.was.isEmpty }) { t.on = d.title }
         t.undoes = what.isEmpty ? "undo" : "undo \(what)"
         if !d.isEmpty { t.undo = { [weak self] said in self?.takeBack(d, said) } }
         chat.show(t)
@@ -310,7 +313,8 @@ extension App {
             // Of two that say the same only one is ticked.
             for w in twins where w.kind != "close" && !twice.contains(w.more) { twice.insert(w.less); why[w.less] = "A duplicate of \(name(w.more))" }
             t.asks = true
-            t.choices = [Talk.Choice(question: "Which of these go into one note?", options: all.map { .init(words: self.name($0), why: why[$0]) }, many: true, go: { $0 < 2 ? "combine" : "combine \($0) notes" }, picked: Set(ids.indices.filter { !twice.contains(ids[$0]) }), also: [("cancel", "Nothing is combined", { [weak self] in self?.finish(t, "Nothing was combined.") })]) { [weak self] picked in
+            t.choices = [Talk.Choice(question: "Which of these go into one note?", options: all.map { .init(words: self.name($0), why: why[$0]) }, many: true, go: { $0 < 2 ? "combine" : "combine \($0) notes" }, picked: Set(ids.indices.filter { !twice.contains(ids[$0]) }), also: [("cancel", "Nothing is combined", { [weak self] in self?.finish(t, "Nothing was combined.") })],
+                                     group: all.count - ids.count < 2 ? nil : (ids.count, "\(count(all.count - ids.count)) that only mention it", all[ids.count...].map(name).joined(separator: ", "))) { [weak self] picked in
                 guard let self else { return }
                 let mine = picked.map { all[$0] }
                 guard mine.count > 1 else { finish(t, "It takes two notes to combine. Nothing was changed."); return }
@@ -396,20 +400,18 @@ extension App {
             // The notes it is about are ticked, each by its name. The rest go only when that is ticked too.
             func when(_ id: UInt32) -> Date { store.notes[id]?.changed ?? .distantPast }
             let one = near.filter(sent.contains).prefix(8), rest = sent.subtracting(one).sorted { (when($0), $0) > (when($1), $1) }
-            var options = one.map { Talk.Option(words: self.name($0)) }
+            let each = one + rest, options = each.map { Talk.Option(words: self.name($0)) }
             let names = rest.prefix(5).map(name).joined(separator: ", ") + (rest.count > 5 ? " and \(rest.count - 5) more" : "")
-            if !rest.isEmpty { options.append(.init(words: near.isEmpty ? "all \(count(rest.count))" : "the other \(count(rest.count))", why: names)) }
-            func chosen(_ k: [Int]) -> Set<UInt32> { Set(k.flatMap { $0 < one.count ? [one[one.startIndex + $0]] : rest }) }
             guard !options.isEmpty else { finish(t, "There is no note that could be sent: each seems to hold a secret."); return }
             t.asks = true
             t.choices = [Talk.Choice(question: "Which notes may Claude read for this?", options: options, many: true,
-                                     go: { _ in "" }, picked: !near.isEmpty && one.isEmpty ? [] : one.isEmpty ? [0] : Set(one.indices.map { $0 - one.startIndex }),
+                                     go: { n in n == 0 ? "tick what to send" : "send \(n) \(n == 1 ? "note" : "notes"), this once" }, picked: near.isEmpty ? Set(each.indices) : Set(0..<one.count),
                                      also: [("don't send", "Nothing leaves this Mac", { [weak self] in self?.finish(t, "Nothing was sent.") }),
-                                            ("always send all", "Asks once more before it does", { [weak self] in guard let self, let c = t.choices.first else { return }; always(sent.count, c, t) })]) { [weak self] picked in
+                                            ("always send all", "Asks once more before it does", { [weak self] in guard let self, let c = t.choices.first else { return }; always(sent.count, c, t) })],
+                                     group: rest.isEmpty ? nil : (one.count, near.isEmpty ? "all \(count(rest.count))" : "the other \(count(rest.count))", names)) { [weak self] picked in
                 self?.begin(t)
-                self?.send(t, only: chosen(picked))
+                self?.send(t, only: Set(picked.map { each[$0] }))
             }]
-            t.choices[0].go = { [weak t] n in n == 0 ? "tick what to send" : "send \(self.count(chosen(Array(t?.choices.first?.picked ?? [])).count)), this once" }
             finish(t, "Galley cannot do this one by itself. The text of the notes goes to Anthropic through Claude Code, on your own Claude account." + (held.isEmpty ? "" : " \(count(held.count)) that \(held.count == 1 ? "seems" : "seem") to hold a secret \(held.count == 1 ? "stays" : "stay") here: \(held.prefix(3).map(name).joined(separator: ", "))\(held.count > 3 ? " and \(held.count - 3) more" : "").") + (!near.isEmpty && one.isEmpty ? " What this is about is only in notes that stay here, so nothing is ticked." : "") + " What Claude changes can be undone. To always send all is asked about once more, and can be taken back in the Galley menu.")
         } }
     }
@@ -476,7 +478,7 @@ extension App {
                     guard let self else { return }
                     if case .end = said { running[work] = nil }
                     switch said {
-                    case .step(let s): t.step = "Claude has copies of \(count(copies.count)), \(s)"; chat.show(t)
+                    case .step(let s): t.step = "Claude is \(s), of \(count(copies.count)) it was given"; chat.show(t)
                     case .text(let w): t.answer = w; chat.show(t)
                     case .command(let c, let w): commands.append((c, w))
                     case .end(let ok, let words):
@@ -488,7 +490,7 @@ extension App {
                 }
                 running[work] = c
                 t.stop = { [weak self] in t.stage = .stopped; t.stop = nil; t.answer = "Stopped. Nothing was changed."; c.stop(); self?.chat.show(t) }
-                t.step = "Claude has copies of \(count(copies.count)), thinking"
+                t.step = "Claude is thinking, with \(count(copies.count))"
                 chat.show(t)
             } catch { try? FileManager.default.removeItem(at: work); t.stage = .failed; t.answer = "Claude could not be started: \(error.localizedDescription)"; chat.show(t) }
         }

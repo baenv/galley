@@ -41,7 +41,7 @@ final class Editor: NSTextView, NSTextStorageDelegate, NSViewToolTipOwner {
     private var flagged: [String] = [], sought: String?
     /// Whether somebody clicked or typed since the note was opened. Until then it is only read, and shows no marks.
     private var touched = false
-    private static let invite = "The first line names the note. A $ starts a formula."
+    private static let invite = "The first line names the note. Type plainly."
     /// What the page says while no note is open.
     var nothing = "No note is open." { didSet { if nothing != oldValue { point() } } }
     private let hint = Label("", Ink.faint)

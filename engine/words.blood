@@ -49,8 +49,8 @@ pub fn Note.plain(n: Note) -> str {
     out.to_str() ?? ""
 }
 
-/// The part of a text around the closest group of found words.
-priv fn excerpt(text: str, words: [str], open: bool) -> (str, Vec<u32>) {
+/// The part of a text around the closest group of found words, and whether words follow it.
+priv fn excerpt(text: str, words: [str], open: bool) -> (str, Vec<u32>, bool) {
     let t = std.bytes.of_str(text)
     let hits: Vec<(u64, u64, u64)> = []
     each_word(t) { w, from, to =>
@@ -84,5 +84,6 @@ priv fn excerpt(text: str, words: [str], open: bool) -> (str, Vec<u32>) {
         at += c.len
         count += 1
     }
-    (out.to_str() ?? "", marks)
+    while at < t.len() && is_gap(t[at]) { at += 1 }
+    (out.to_str() ?? "", marks, at < t.len())
 }

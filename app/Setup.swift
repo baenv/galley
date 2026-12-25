@@ -17,7 +17,7 @@ final class Setup: Pane, NSTextFieldDelegate {
     private let key: URL?
     private lazy var how = key == nil
         ? Press("how to make a key", nil, .boxed, tip: "GitHub's own page on how this Mac gets a key") { NSWorkspace.shared.open(URL(string: "https://docs.github.com/en/authentication/connecting-to-github-with-ssh")!) }
-        : Press("copy it and open github", nil, .boxed, tip: "Copies the public key and opens the page to paste it into") { [weak self] in self?.give() }
+        : Press("copy the key, open github", nil, .boxed, tip: "Copies the public key and opens the page to paste it into") { [weak self] in self?.give() }
     private lazy var go = Press("back up", nil, .main) { [weak self] in self?.send() }
     private lazy var no = Press("cancel", nil, .boxed) { [weak self] in self?.cancel() }
     private var busy = false
@@ -63,7 +63,7 @@ final class Setup: Pane, NSTextFieldDelegate {
             text("All notes and their pictures go to a git repository of yours, every hour and when Galley quits. Whoever can read the repository can read your notes.", Ink.body, 56, 28, h: 60)
             for (n, y) in [("1", CGFloat(116)), ("2", 176), ("3", 236), ("4", 328)] { text(n, Ink.red, y, 28, Face.bold(13)) }
             text("Make an empty, private repository.", Ink.body, 116)
-            text(has ? "This Mac has an SSH key. GitHub has to know it." : "This Mac needs an SSH key. None was found in ~/.ssh.", Ink.body, 176)
+            text(has ? "Let this Mac write there: paste its SSH key on GitHub." : "This Mac needs an SSH key to write there. None was found.", Ink.body, 176)
             text("Paste the address of the repository, web or SSH.", Ink.body, 236)
             text("Press back up. The first one goes right away.", Ink.body, 328)
             Ink.field.setFill(); CGRect(x: 54, y: 260, width: s.width - 82, height: 32).fill()

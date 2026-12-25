@@ -178,15 +178,15 @@ pub fn Index.search(x: Index, all: [u8], table: [u8], query: str, most: u64, eve
 }
 
 @derive(std.Json)
-pub struct Cutting { snippet: str, marks: Vec<u32> }
+pub struct Cutting { snippet: str, marks: Vec<u32>, cut: bool }
 
 /// The part of a note that answers a question best.
 pub fn snippet_of(query: str, source: [u8]) -> Cutting {
     let words: Vec<str> = []
     each_word(std.bytes.of_str(query)) { w, _, _ => words.push(w.clone()) }
     let n = Note.read(source, Names.none(), 0)
-    let (snippet, marks) = excerpt(n.plain(), words, !query.ends_with(" "))
-    Cutting { snippet, marks }
+    let (snippet, marks, cut) = excerpt(n.plain(), words, !query.ends_with(" "))
+    Cutting { snippet, marks, cut }
 }
 
 /// Which notes may lead to a note: those with its title in a link or in their text. Whether they do is for

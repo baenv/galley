@@ -3,7 +3,7 @@
 A Mac app for notes that look like LaTeX while you type them. Write plain lines; Galley sets them as a page, finds the title, headings, lists and code by itself, and never changes a word.
 
 - **One surface.** The page you type on is the page that is printed. Marks such as `**` show only where the caret is.
-- **format**, or *format as i type*: rough lines get their marks. Every word is compared with what you typed, and a change that would touch one is refused. Undo takes the marks off, and they stay off.
+- **format**, or *format when i pause*: rough lines get their marks. Every word is compared with what you typed, and a change that would touch one is refused. Undo takes the marks off, and they stay off.
 - **Ask** (Command K): "combine my notes about heat", "find duplicates", "remove what stands twice in this note", "format all notes", "undo". These run on this Mac. Anything else can go to Claude Code, and Galley asks before it sends a note.
 - **Links by themselves.** The title of another note is a link wherever it stands. `[[` writes one by hand.
 - **Formulas from words.** "one half m v squared" is offered as a formula, by Apple's model on this Mac. It goes in when you take it.
