@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>galley: type plainly, get a LaTeX page</title>
+<meta name="description" content="A Mac app for notes that look like LaTeX while you type them. It finds the headings, lists and code by itself and changes no word. Type on a page here: it is the engine of the app.">
+<meta name="theme-color" content="#0a0a0a">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23dc1f3a' d='M8 0c2 4 5 6.500 5 10a5 5 0 0 1-10 0C3 6.500 6 4 8 0z'/%3E%3C/svg%3E">
+<style>
+@font-face{font-family:"galley text";src:url(fonts/OpenMono-Kinky.ttf)}
+@font-face{font-family:"galley bold";src:url(fonts/OpenMono-Bold.ttf)}
+@font-face{font-family:"galley cond";src:url(fonts/OpenMono-Cond.ttf)}
+@font-face{font-family:"galley mark";src:url(fonts/Marrow-Torn.ttf)}
+@font-face{font-family:"galley drop";src:url(fonts/Marrow-Wordmark.ttf)}
+
+:root{color-scheme:dark;--ground:#0a0a0a;--red:#dc1f3a;--hot:#ff4057;--stamp:#e8324c;--ink:#eee;--soft:#a2a2a2;--faint:#7d7d7d;--edge:clamp(24px,8.3vw,120px)}
+*{box-sizing:border-box}
+html{background:var(--ground);color:var(--ink);font:15px/1.7 "galley text",ui-monospace,Menlo,monospace;font-variant-ligatures:none;-webkit-text-size-adjust:100%}
+body{margin:0;overflow-x:hidden;background:radial-gradient(460px 400px at 4% 140px,#dc1f3a24,transparent 70%)}
+p,h1,h2,dl,dd,pre{margin:0}
+button{appearance:none;background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer}
+a{color:var(--hot);text-decoration:none}
+a:hover,.acts button:hover{color:#fff;text-decoration:underline;text-decoration-color:var(--red);text-underline-offset:5px}
+:focus-visible{outline:1px solid var(--hot);outline-offset:5px}
+header,.wide,.two,footer{padding-inline:var(--edge)}
+
+header{position:relative;padding-top:78px}
+nav{position:absolute;top:24px;right:var(--edge);display:flex;gap:28px}
+nav a:last-child{display:flex;align-items:center;gap:8px;color:var(--ink)}
+nav svg{width:20px;height:20px;fill:currentColor}
+h1{display:flex;align-items:flex-end;height:62px;margin-left:-3px;color:var(--red);font:400 88px/.72 "galley mark"}
+.bob{position:relative;font-family:"galley drop";transform-origin:50% -100px;animation:swing 7s cubic-bezier(.37,0,.63,1) both}
+.bob::before{content:"";position:absolute;left:calc(50% - 1px);bottom:calc(100% - 6px);height:150px;width:2px;background:linear-gradient(transparent,var(--red) 70%)}
+@keyframes swing{0%{rotate:13deg}14%{rotate:-10deg}28%{rotate:7.5deg}42%{rotate:-5deg}56%{rotate:3deg}70%{rotate:-1.6deg}84%{rotate:.7deg}100%{rotate:0deg}}
+.lead{margin-top:34px}
+.whole{white-space:nowrap}
+.state{margin-top:16px;color:var(--soft)}
+.state em{font-style:normal;color:var(--hot)}
+.go{display:flex;flex-wrap:wrap;gap:6px 28px;margin-top:16px}
+.stamp{position:relative;display:inline-block;isolation:isolate;padding:0 6px;color:#0a0a0a;font-family:"galley bold";font-weight:400;font-size:.94em;letter-spacing:.02em;text-transform:uppercase;white-space:nowrap}
+.stamp::before{content:"";position:absolute;inset:2px 0 1px;z-index:-1;background:var(--stamp);filter:url(#torn)}
+
+.head{margin-top:34px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px 24px}
+.tabs button{position:relative;padding:4px 0 8px;text-transform:uppercase;letter-spacing:.05em}
+.tabs button:hover{color:var(--hot)}
+.tabs button[aria-selected=true]::after{content:"";position:absolute;inset:auto 0 1px;height:3px;background:var(--red);filter:url(#torn)}
+.tabs small{font-size:1em;letter-spacing:0;color:var(--faint)}
+.prompt{margin-top:14px;min-height:34px;color:var(--soft)}
+.do{color:#fff}
+.do::before{content:"";display:inline-block;margin:0 7px 1px 4px;border:4px solid transparent;border-left:6px solid var(--red);border-right:0}
+
+/* galley itself, without its window. view/stage.blood keeps the same margin as --edge. */
+#error{padding:16px var(--edge);color:var(--hot)}
+
+.foot{margin-top:2px}
+#time{appearance:none;-webkit-appearance:none;display:block;width:calc(100% + 17px);height:26px;margin:0 -8.5px;cursor:ew-resize;touch-action:pan-y;
+ background:radial-gradient(circle at 5px 50%,var(--red) 4.5px,transparent 5px) 3.5px 0/calc((100% - 17px)/4) 100% repeat-x,linear-gradient(var(--red),var(--red)) 8.5px 50%/calc(100% - 17px) 2px no-repeat}
+#time::-webkit-slider-thumb{-webkit-appearance:none;width:17px;height:17px;border-radius:50%;background:var(--hot);border:0}
+#time::-moz-range-thumb{width:17px;height:17px;border-radius:50%;background:var(--hot);border:0}
+.ends{display:flex;justify-content:space-between;gap:16px;color:var(--soft);font-variant-numeric:tabular-nums}
+#when{color:#fff;text-align:center}
+.acts{display:flex;flex-wrap:wrap;gap:6px 28px;margin-top:16px;color:var(--hot)}
+
+.two{display:grid;grid-template-columns:minmax(0,253px) minmax(0,1fr);column-gap:64px;margin-top:112px}
+h2{font:400 21px/1.3 "galley cond",monospace;letter-spacing:.04em;text-transform:uppercase;color:#fff}
+.side p{margin-top:14px;color:var(--soft)}
+.row{display:grid;grid-template-columns:minmax(0,1fr) 110px 150px 48px;column-gap:20px;align-items:center;min-height:58px;padding-block:7px;line-height:1.5;font-variant-numeric:tabular-nums}
+.row>:last-child{text-align:right;color:var(--soft)}
+.row>:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row.cap,.row.cap>*{color:var(--faint)}
+.row.cap{min-height:36px;margin-top:10px}
+.row .kind{color:var(--hot)}
+.track{position:relative;height:16px;background:repeating-linear-gradient(-45deg,#3c3c3c 0 1px,transparent 1px 4px)}
+.track::after{content:"";position:absolute;inset:0 auto 0 0;width:var(--w);background:var(--red);filter:url(#torn)}
+.pair{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);column-gap:24px;padding-block:7px}
+.pair>:last-child{color:var(--hot)}
+.pair.cap>*{color:var(--faint)}
+pre{font:inherit;overflow-x:auto;color:#ddd}
+pre i{font-style:normal;color:var(--faint)}
+.note{margin:8px 0 22px;color:var(--faint)}
+.terms{display:grid;grid-template-columns:minmax(0,165px) minmax(0,1fr);gap:16px 20px}
+.terms dt{color:#fff}.terms dd{color:var(--soft)}
+footer{margin:128px 0 64px;color:var(--faint);font-size:13px}
+
+
+@media (max-width:1080px){.two{column-gap:40px}.row{grid-template-columns:minmax(0,1fr) 96px 90px 44px;column-gap:14px}}
+@media (max-width:860px){
+ header{padding-top:86px}
+ h1{font-size:76px;height:54px}
+ .two{grid-template-columns:minmax(0,1fr);row-gap:24px;margin-top:80px}
+ .lead br{display:none}
+ #places{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-inline:calc(-1*var(--edge));padding-inline:var(--edge)}
+ .prompt{min-height:78px}
+ .row{grid-template-columns:minmax(0,1fr) 44px;row-gap:4px;padding-block:10px}
+ .row.cap{display:none}
+ .row>:first-child{grid-column:1/-1;white-space:normal}
+ .row .track{display:none}
+  .pair{grid-template-columns:minmax(0,1fr);padding-block:9px}.pair.cap{display:none}
+ .terms{grid-template-columns:minmax(0,1fr);gap:2px}.terms dd{margin-bottom:14px}
+ pre{font-size:13px}
+}
+@media (max-width:420px){nav{gap:20px}}
+@media (prefers-reduced-motion:reduce){.bob{animation:none}}
+
+/* The page typed on. page/desk.js draws it. */
+#paper{position:relative;height:clamp(480px,60vh,640px);margin:12px var(--edge) 0;overflow:hidden auto;overscroll-behavior:auto;scrollbar-width:thin;scrollbar-color:#3c3c3c transparent;border:1px solid #2c2c2c;cursor:text;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#paper:focus-within{border-color:#4a4a4a}
+#paper canvas{position:sticky;top:0;display:block}
+#paper i{display:block}
+#paper textarea{position:absolute;left:0;top:0;width:1px;height:20px;padding:0;border:0;opacity:0;resize:none;font-size:16px;white-space:pre;overflow:hidden}
+#tex{height:clamp(480px,60vh,640px);margin:12px var(--edge) 0;padding:18px 22px;overflow:auto;border:1px solid #2c2c2c;font-size:13px;line-height:1.6;white-space:pre-wrap}
+[hidden]{display:none!important}
+#time:disabled{opacity:.25;cursor:default}
+.acts button:disabled{color:var(--faint);cursor:default;text-decoration:none}
+.verdict{margin-top:14px;min-height:1.7em;color:var(--soft)}
+figure{margin:0}figure img{display:block;width:100%;height:auto;outline:1px solid #2c2c2c;outline-offset:-1px}
+</style>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <filter id="torn" x="-4%" y="-12%" width="108%" height="124%">
+    <feTurbulence type="fractalNoise" baseFrequency=".06 .28" numOctaves="2" seed="11"/>
+    <feDisplacementMap in="SourceGraphic" scale="4.5" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+
+<main>
+<header>
+  <nav><a href="https://github.com/baenv/galley"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.6 7.6 0 0 1 8 3.87c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a></nav>
+  <h1 aria-label="galley"><span class="bob" aria-hidden="true">.</span><span aria-hidden="true">GALLEY</span></h1>
+  <p class="lead">
+    you type <b class="stamp">plain lines</b>. galley sets them as a <b class="stamp">LaTeX page</b>, on the page you type on.<br>
+    it finds the <b class="stamp">headings, lists and code</b> by itself, and <span class="whole"><b class="stamp">changes no word</b>.</span><br>
+    out comes a <b class="stamp">PDF</b> or a <span class="whole"><b class="stamp">.tex</b> file.</span>
+  </p>
+  <p class="state"><em>early.</em> a Mac app, its engine written in <a href="https://blood-lang.org">Blood</a>, tried on one Mac. the notes on this page are samples.</p>
+</header>
+
+<section aria-label="A page to type on">
+  <div class="wide head">
+    <div class="tabs" id="places" role="tablist" aria-label="Which note"></div>
+    <p class="prompt" id="prompt"></p>
+  </div>
+  <div id="paper"><canvas aria-hidden="true"></canvas><i></i><textarea id="keys" aria-label="The note, as plain text" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off"></textarea></div>
+  <pre id="tex" tabindex="0" hidden></pre>
+  <div class="wide foot">
+    <input type="range" id="time" min="0" max="1000" value="0" step="1" aria-label="How much of the note is typed">
+    <p class="ends"><span>first key</span><span id="when" aria-live="off"></span><span>done</span></p>
+    <p class="acts"><button id="format">format</button><button id="undo" disabled>undo</button><button id="show" aria-pressed="false">show the .tex</button><button id="again">type it again</button></p>
+    <p class="verdict" id="verdict" aria-live="polite">loading the engine</p>
+  </div>
+</section>
+
+<section class="two">
+  <div class="side">
+    <h2>How it reads a line</h2>
+    <p>no line says alone what it is. galley weighs each one with the line above, over all ways to read the note.</p>
+    <p>no model, no network. worked out in this browser, by the code of the app.</p>
+  </div>
+  <div class="main">
+    <p class="row cap"><span>you type</span><span>it reads</span><span>how sure</span><span></span></p>
+    <div id="rows"></div>
+    <p class="note">then every word is compared with what you typed. a change that would touch one is refused.</p>
+  </div>
+</section>
+
+<section class="two">
+  <div class="side">
+    <h2>Next to real LaTeX</h2>
+    <p>the .tex of four notes, the lecture once it is formatted, went through a real LaTeX, tectonic. this is how many words stand within 1 pt of where galley put them.</p>
+  </div>
+  <div class="main">
+    <p class="row cap"><span>note</span><span>across</span><span></span><span>down</span></p>
+    <p class="row"><span>rough lecture</span><span>273 of 273</span><span class="track" style="--w:81%"></span><span class="n">220</span></p>
+    <p class="row"><span>welcome to galley</span><span>206 of 210</span><span class="track" style="--w:97%"></span><span class="n">204</span></p>
+    <p class="row"><span>the fourier series</span><span>239 of 254</span><span class="track" style="--w:73%"></span><span class="n">185</span></p>
+    <p class="row"><span>the heat equation</span><span>145 of 158</span><span class="track" style="--w:58%"></span><span class="n">92</span></p>
+    <p class="note">of the words that could be matched. formulas are set apart in slightly other ways, which moves the lines below them. 92% of the words are within 3 pt both ways. the worst are 10 to 13 pt off, down the page.</p>
+  </div>
+</section>
+
+<section class="two">
+  <div class="side">
+    <h2>Ask</h2>
+    <p>press <span class="whole">Cmd K</span> and say it your way. you tick the notes before any of them changes, and each answer can be undone.</p>
+    <p>these run on your Mac. for the rest there is Claude Code, if you have it.</p>
+  </div>
+  <div class="main">
+    <figure><img src="docs/ask.webp" width="1600" height="1187" alt="The app. Below the note Lecture 6 Conduction stands the request combine my notes about heat, with three notes ticked, five that only mention heat in one row, and the buttons combine 3 notes and cancel."></figure>
+    <p class="note">the app, with made-up notes.</p>
+    <p class="pair cap"><span>you</span><span>galley</span></p>
+    <p class="pair"><span>"format all notes"</span><span>adds marks, no words</span></p>
+    <p class="pair"><span>"combine my notes about heat"</span><span>makes one, keeps the old</span></p>
+    <p class="pair"><span>"find duplicates"</span><span>shows both side by side</span></p>
+    <p class="pair"><span>type a title of another note</span><span>it is a link</span></p>
+    <p class="pair"><span>type "one half m v squared"</span><span>offers the formula</span></p>
+    <p class="pair"><span>"write a summary of heat"</span><span>asks which notes Claude may read</span></p>
+  </div>
+</section>
+
+<section class="two">
+  <div class="side">
+    <h2>What leaves your Mac</h2>
+    <p>nothing until you say so. no server, no telemetry, no update check.</p>
+  </div>
+  <dl class="main terms">
+    <dt>notes</dt><dd>Markdown files in <span class="whole">~/Galley</span>. they open in any editor.</dd>
+    <dt>Claude</dt><dd>gets copies of the notes you tick, for one request. they go to Anthropic, on your account and your quota.</dd>
+    <dt>backup</dt><dd>if you set it up: a git repository of yours, every hour. it is not sent while GitHub shows the repository to everybody.</dd>
+    <dt>passwords</dt><dd>go to the Keychain, and the note keeps only a name. a note that seems to hold one is held back until you decide. it knows common kinds, not all.</dd>
+    <dt>formulas from words</dt><dd>Apple's model, on your Mac.</dd>
+    <dt>this page</dt><dd>sends nothing you type.</dd>
+  </dl>
+</section>
+
+<section class="two">
+  <div class="side">
+    <h2>How fast</h2>
+    <p>median times on the one Mac it was made on. a frame is 16 ms.</p>
+  </div>
+  <dl class="main terms">
+    <dt>a key</dt><dd>1.1 ms in a note of 31 pages, 4.4 in 134, 15 in 434.</dd>
+    <dt>a search</dt><dd>8.5 ms in 100,000 made-up notes. 1 in 20 takes over 36, the longest took 77.</dd>
+    <dt>the first start</dt><dd>9 seconds until links work with 100,000 notes, 2 after that.</dd>
+  </dl>
+</section>
+
+<section class="two" id="install">
+  <div class="side">
+    <h2>On your Mac</h2>
+    <p>macOS 26 and Apple's command line tools.</p>
+    <p>it installs Blood 0.0.21 in <span class="whole">~/.blood</span> if you don't have it.</p>
+  </div>
+  <div class="main"><pre>git clone https://github.com/baenv/galley
+cd galley
+./install.sh
+open ~/Applications/Galley.app
+</pre></div>
+</section>
+
+<section class="two">
+  <div class="side">
+    <h2>What it can't do</h2>
+    <p>if you need these, use LaTeX or another app.</p>
+  </div>
+  <dl class="main terms">
+    <dt>all of LaTeX</dt><dd>no packages, no macros of your own, no bibliography. one look: article, A4, Latin Modern.</dd>
+    <dt>other languages</dt><dd>it hyphenates English, and finds headings best in English.</dd>
+    <dt>always right</dt><dd>it takes a line for the wrong thing at times. undo takes the marks off, and they stay off.</dd>
+    <dt>together</dt><dd>no shared editing, no phones, no folders inside folders.</dd>
+    <dt>not tried yet</dt><dd>iCloud between two Macs, and Claude at work on real notes. both are built and tested only with stand-ins.</dd>
+  </dl>
+</section>
+
+<footer>the engine and the look of the ink: <a href="https://blood-lang.org">Blood</a>. type: Latin Modern, GUST licence. OpenMono, and a wordmark drawn from Anton, OFL licence. hyphenation: hyph-utf8. <a href="licences.txt">all licences</a>.</footer>
+</main>
+
+<script type="module">
+  import './page.js'
+</script>
+</html>

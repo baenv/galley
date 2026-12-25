@@ -1,4 +1,25 @@
+# Built
 out/
 .blood/
 .build/
 .DS_Store
+.wrangler/
+node_modules
+
+# Secrets
+.env*
+*.pem
+*.key
+*.p8
+*.p12
+*.mobileprovision
+credentials*
+
+# Claude Code and task notes
+.claude/
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+MEMORY.md
+PROGRESS.md
+tasks/
