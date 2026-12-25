@@ -133,6 +133,6 @@ if let p = whole?.page(at: 0) {
 }
 app.window.setContentSize(NSSize(width: 1160, height: 860))
 for u in try disk.contentsOfDirectory(at: notes, includingPropertiesForKeys: nil) { try disk.removeItem(at: u) }
-app.shut(); until("an empty folder") { app.store.notes.isEmpty }; app.shut(); wait(0.5); shot("no-notes")
+until("an empty folder") { app.store.notes.isEmpty && app.now == nil }; wait(0.5); shot("no-notes")
 try? disk.removeItem(at: root)
 exit(0)
