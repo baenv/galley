@@ -57,13 +57,13 @@ enum Drop {
     }
 }
 
-/// The drop and the name, torn as deep as marrow's own.
+/// The logo, which the wordmark face has as its full stop, and the name, torn as deep as marrow's own.
 enum Wordmark {
     /// Where the name bleeds: the foot of a letter, in ems from the left, and how many frames after the others.
     static let wounds: [(x: CGFloat, late: Int)] = [(0.284, 0), (0.9, 150), (1.49, 60), (1.85, 210), (2.63, 105), (3.05, 255)]
 
     /// The outline at one point high, feet at 0 and heads above it.
-    static let path = outline(".GALLEY"), letter = outline("G")
+    static let path = outline(".GALLEY")
     private static func outline(_ words: String) -> CGPath {
         let out = CGMutablePath(), letters = CTFontCreateWithName("MarrowTorn-Regular" as CFString, 1, nil), mark = CTFontCreateWithName("MarrowWordmark-Regular" as CFString, 1, nil)
         var x: CGFloat = 0

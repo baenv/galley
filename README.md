@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="112" alt="">
+
 # Galley
 
 <img src="docs/galley.gif" width="960" alt="A rough lecture note is typed line by line and set as a page. In the last step it is formatted: a title, numbered headings, a list and code appear, and the words stay as they were.">
