@@ -1,0 +1,72 @@
+namespace galley
+
+/// The numbers of all displays, as the page shows them, and what the inline formulas say once references are filled in.
+priv fn numbers_of(s: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, BadPack, math.tex.FontError } {
+    let n = Note.read(std.bytes.of_str(s), Names.none(), 0)
+    let f = test_fonts()?
+    let out = ""
+    for p in n.pieces {
+        if p.said == 0 { continue }
+        let v = n.said[(p.said - 1).to_u64()]
+        if p.op is .Math { out.push("<${v.text.to_str() ?? ""}>"); continue }
+        out.push("[")
+        for t in f.math.numbers(v.marked.view_of(), 10.0) { out.push(t.text) }
+        out.push("]")
+    }
+    out
+}
+
+test "equations are numbered as LaTeX numbers them" {
+    provide { std.sys.Host } {
+        assert numbers_of("$$$$\\begin{align}a&=b\\\\c&=d\\nonumber\\\\e&=f\\end{align}$$$$\n\n$$$$x$$$$\n\n$$$$\\begin{equation}y\\end{equation}$$$$")? == "[(1)(2)][(3)]"
+        assert numbers_of("$$$$c=d \\tag{7}$$$$\n\n$$$$\\begin{align*}a&=b\\\\c&=d\\tag*{A}\\end{align*}$$$$")? == "[(7)][A]"
+        // Rows of a matrix or of split are not rows of the equation.
+        assert numbers_of("$$$$\\begin{equation}\\begin{split}a&=b\\\\c&=d\\end{split}\\end{equation}$$$$\n\n$$$$\\begin{gather}\\begin{pmatrix}a\\\\b\\end{pmatrix}\\\\c\\end{gather}$$$$")? == "[(1)][(2)(3)]"
+    }
+}
+
+test "a reference shows the number of its equation, wherever that stands" {
+    provide { std.sys.Host } {
+        assert numbers_of("By $$\\eqref{b}$$.\n\n$$$$\\begin{align}a&=b\\label{a}\\\\c&=d\\label{b}\\end{align}$$$$\n\nAnd $$\\ref{a}$$.")? == "<\\text{(2)}>[(1)(2)]<\\text{1}>"
+        let f = test_fonts()?
+        let b = Book.new()
+        b.set(f, Note.read(b"$\\eqref{none}$", Names.none(), 0))
+        assert b.problems.len() == 1 && b.problems[0].text == "no equation has this label"
+    }
+}
+
+test "an equation put in before others changes their numbers" {
+    provide { std.sys.Host } {
+        let f = test_fonts()?
+        let b = Book.new()
+        let s = "$$$$\\begin{equation}x\\label{x}\\end{equation}$$$$\n\nsee $$\\eqref{x}$$\n"
+        b.set(f, Note.read(std.bytes.of_str(s), Names.none(), 0))
+        b.set(f, Note.read(std.bytes.of_str(s), Names.none(), 0))
+        assert b.fresh == 0
+        b.set(f, Note.read(std.bytes.of_str("$$$$\\begin{equation}y\\end{equation}$$$$\n\n$s"), Names.none(), 0))
+        // The new one, the one that was first, and the line that speaks of it.
+        assert b.fresh >= 3
+    }
+}
+
+test "accents, braces, arrows and frames are set" {
+    provide { std.sys.Host } {
+        let m = test_fonts()?.math
+        let plain = m.set(b"x", 10.0, false)?
+        let dot = m.set(b"\\dot x", 10.0, false)?
+        assert dot.inks.len() == 2 && dot.height > plain.height && (dot.width - plain.width).abs() < 0.01
+        assert dot.inks[1].x > 0.0 && dot.inks[1].y >= 0.0
+        // A script beside it is smaller, and so is its accent.
+        assert m.set(b"a^{\\dot x}", 10.0, false)?.inks[2].size == 7.0
+        for t in ["\\ddot{\\mathbf{x}}", "\\dddot x", "\\acute a\\grave a\\check a\\breve a\\mathring a", "\\overbrace{a+b+c+d+e+f+g}^{n}_{m}", "\\underbrace{a}_{\\text{one}}", "\\boxed{E=mc^2}", "\\stackrel{!}{=}", "\\overset{a}{b}\\underset{a}{b}", "\\sum_{\\substack{i<n\\\\j<m}} a", "\\xrightarrow[u]{f \\circ g}", "\\xleftarrow{f}", "\\dot{\\overbrace{\\ddot x}^2}"] {
+            let f = m.set(std.bytes.of_str(t), 10.0, true)?
+            assert f.width > 0.0 && f.height > 0.0
+            for i in f.inks { assert i.face != SYSTEM && i.x > 0.0 - 3.0 && i.x < f.width + 1.0 }
+        }
+        for t in ["\\dot", "\\overset{a}", "\\boxed{x", "\\xrightarrow[a", "\\text{\u{E000}9 1 1 1}\\dot"] { let bad = (try m.set(std.bytes.of_str(t), 10.0, true)).is_err(); assert bad }
+        let deep = ""
+        for _ in 0..500 { deep.push("\\dot{") }
+        let refused = (try m.set(std.bytes.of_str(deep), 10.0, true)).is_err()
+        assert refused
+    }
+}

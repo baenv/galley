@@ -184,6 +184,25 @@ priv fn Writer.late_feet(mut w: Writer, f: Fonts, n: Note) {
     if feet.len() > 0 { w.out.push_byte('\n') }
 }
 
+/// Commands of formulas that need a package of their own.
+const PACKAGES: [(str, str); 5] = [("mathscr", "mathrsfs"), ("bm", "bm"), ("cancel bcancel xcancel", "cancel"), ("color textcolor", "xcolor"), ("ce", "mhchem")]
+
+priv fn Writer.packages(mut w: Writer, n: Note) {
+    let told: [bool; 5] = [false; 5]
+    let text = n.text.view_of()
+    for p in n.pieces {
+        if !(p.op is .Math | .Display) { continue }
+        for i in p.from..p.to {
+            if text[i] != '\\' { continue }
+            let end = std.num.min(word_at(text, i + 1), p.to)
+            for k in 0..5 { if is_one(text[i + 1..end], PACKAGES[k].0) { told[k] = true } }
+        }
+    }
+    for k in 0..5 {
+        if told[k] { w.out.push_str(if k == 4 { "\\usepackage[version=4]{" } else { "\\usepackage{" }); w.out.push_str(PACKAGES[k].1); w.out.push_str("}\n") }
+    }
+}
+
 pub fn Note.latex(n: Note, f: Fonts) -> str {
     let w = Writer { out: std.bytes.Bytes.new(), told: Set.new(), feet: [] }
     let (code, table, long, image, struck, tight) = (false, false, false, false, false, false)
@@ -195,6 +214,7 @@ pub fn Note.latex(n: Note, f: Fonts) -> str {
     for p in n.pieces { if p.op is .Image { image = true }; if (p.style & STRUCK) != 0 { struck = true } }
     w.out.push_str("\\documentclass[11pt,a4paper]{article}\n\\usepackage{iftex}\n\\ifPDFTeX\n  \\usepackage[T1]{fontenc}\n  \\usepackage{lmodern}\n\\else\n  \\usepackage{fontspec}\n\\fi\n\\usepackage{amsmath,amssymb}\n")
     w.out.push_str("% An empty line parts paragraphs, and nothing is indented.\n\\usepackage[skip=\\baselineskip]{parskip}\n")
+    w.packages(n)
     if table { w.out.push_str("\\usepackage{array,booktabs}\n") }
     if long { w.out.push_str("\\usepackage{longtable}\n") }
     if image { w.out.push_str("\\usepackage{graphicx}\n") }

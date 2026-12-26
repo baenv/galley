@@ -47,6 +47,8 @@ impl math.tex.MathMetrics for MathFace {
         math.tex.GlyphMetrics { advance: if wide { g.advance - g.italic_correction } else { g.advance }, ascent: m.edges.high[i] + room, descent: room - m.edges.low[i], has_exact_extents: true, ..g }
     }
     fn text_metrics(m: MathFace, text: str) -> math.tex.TextMetrics {
+        if box_in(text) is .Some(k) { return math.tex.TextMetrics { width: k.1, ascent: k.2, descent: k.3 } }
+        if text.len() > 2 && char_at(std.bytes.of_str(text), 0).cp == NUMBER { return math.tex.TextMetrics { width: 0.0, ascent: 0.0, descent: 0.0 } }
         let inks: Vec<Ink> = []
         math.tex.TextMetrics { width: m.words.run(text, ROMAN, 1.0, 0.0, 0.0, mut inks), ascent: 0.7, descent: 0.2 }
     }
@@ -131,7 +133,9 @@ priv fn script(b: u8) -> u32 {
 }
 
 /// Rewrites common LaTeX that math.tex does not read into what it does.
-pub fn plain_math(s: [u8]) -> std.bytes.Bytes {
+/// What it cannot say is set here and stands in the formula as a box, one of `parts`.
+priv fn MathFace.plain(m: MathFace, s: [u8], display: bool, deep: u64, mut parts: Vec<Formula>) -> std.bytes.Bytes fails { BadMath } {
+    if deep > 24 { fail BadMath { why: "the formula is too long" } }
     let out = std.bytes.Bytes.with_capacity(s.len() + 16)
     let i: u64 = 0
     while i < s.len() {
@@ -159,6 +163,8 @@ pub fn plain_math(s: [u8]) -> std.bytes.Bytes {
                 out.push_byte('\\')
                 out.push_bytes(name)
                 out.push_str("{aligned}")
+                // How many columns there are is said by the rows.
+                if name[0] == 'b' && is_one(env, "alignat alignat*") { i = std.num.max(group_end(s, i), i) }
             }
             else if is_one(env, "equation equation* displaymath") {}
             else { out.push_bytes(s[end - name.len() - 1..to]) }
@@ -168,6 +174,9 @@ pub fn plain_math(s: [u8]) -> std.bytes.Bytes {
             i = if is_one(name, "label tag") { to } else { end }
             continue
         }
+        if is_one(name, "ref eqref") { fail BadMath { why: "no equation has this label" } }
+        let next = m.build(s, name, end, display, deep, mut out, mut parts)?
+        if next > end { i = next; continue }
         if is_one(name, "operatorname mathsf mathtt textnormal textup") { out.push_str(if name[0] == 't' { "\\text" } else { "\\mathrm" }); i = end; continue }
         if is_one(name, "boldsymbol bm textbf") { out.push_str("\\mathbf"); i = end; continue }
         if is_one(name, "textit emph") { out.push_str("\\mathit"); i = end; continue }
@@ -196,9 +205,9 @@ pub fn plain_math(s: [u8]) -> std.bytes.Bytes {
             let last = group_end(s, next)
             if last > next {
                 out.push_str("\\left(\\begin{matrix}")
-                out.push_bytes(plain_math(s[from + 1..to - 1]).view_of())
+                out.push_bytes(m.plain(s[from + 1..to - 1], display, deep + 1, mut parts)?.view_of())
                 out.push_str("\\\\")
-                out.push_bytes(plain_math(s[next + 1..last - 1]).view_of())
+                out.push_bytes(m.plain(s[next + 1..last - 1], display, deep + 1, mut parts)?.view_of())
                 out.push_str("\\end{matrix}\\right)")
                 i = last
                 continue
@@ -219,19 +228,54 @@ priv fn why(k: math.tex.ParseErrorKind) -> str {
     }
 }
 
-pub fn MathFace.set(m: MathFace, src: [u8], size: f32, display: bool) -> Formula fails { BadMath } {
-    let tidy = plain_math(src).to_str() catch { _ => fail BadMath { why: "the text is damaged" } }
+pub fn MathFace.set(m: MathFace, src: [u8], size: f32, display: bool) -> Formula fails { BadMath } { m.set_in(src, size, display, 0)? }
+
+priv fn MathFace.typeset(m: MathFace, src: [u8], size: f32, display: bool, deep: u64, mut parts: Vec<Formula>) -> math.tex.MathBox fails { BadMath } {
+    let said = m.plain(src, display, deep, mut parts)?
+    let tidy = said.to_str() catch { _ => fail BadMath { why: "the text is damaged" } }
     let options = if display { math.tex.LayoutOptions.display(size) } else { math.tex.LayoutOptions.inline(size) }
-    let b = math.tex.typeset_with(tidy.trim(), options, m) catch {
+    math.tex.typeset_with(tidy.trim(), options, m) catch {
         math.tex.Error.Parse { error } => fail BadMath { why: why(error.kind) }
         math.tex.Error.Layout { .. } => fail BadMath { why: "the formula is too large" }
     }
+}
+
+/// The number of a row: how far above the formula's baseline it stands, and how wide it is.
+pub struct Tag { y: f32, text: str, width: f32 }
+
+/// The numbers in a formula with marks. The marks are read apart from the formula, since any sign at the end of a
+/// row would change the spaces there.
+pub fn MathFace.numbers(m: MathFace, marked: [u8], size: f32) -> Vec<Tag> {
+    let out: Vec<Tag> = []
+    if marked.len() == 0 { return out }
+    let parts: Vec<Formula> = []
+    let .Ok(b) = try m.typeset(marked, size, true, 0, mut parts) else { return out }
+    for item in b.items {
+        if item is .Text { y, byte_off, byte_len, .. } {
+            let t = b.text_at(byte_off, byte_len) ?? ""
+            let s = std.bytes.of_str(t)
+            if s.len() < 3 || char_at(s, 0).cp != NUMBER { continue }
+            let text = told(s[3..s.len()])
+            let inks: Vec<Ink> = []
+            out.push(Tag { y, width: m.words.run(text, ROMAN, size, 0.0, 0.0, mut inks), text })
+        }
+    }
+    out
+}
+
+pub fn MathFace.set_in(m: MathFace, src: [u8], size: f32, display: bool, deep: u64) -> Formula fails { BadMath } {
+    let parts: Vec<Formula> = []
+    let b = m.typeset(src, size, display, deep, mut parts)?
     let f = Formula { width: b.width, height: b.height, depth: b.depth, inks: [], bars: [] }
     for item in b.items {
         match item {
             .Glyph { x, y, size, codepoint, glyph_id } => f.inks.push(if glyph_id != 0 { Ink { glyph: glyph_id.to_u32(), face: MATH, size, x, y } } else { Ink { glyph: codepoint, face: SYSTEM, size, x, y } }),
             .Rule { x, y, width, height } => f.bars.push(Bar { x, y, w: width, h: height }),
-            .Text { x, y, size, byte_off, byte_len } => { let _ = m.words.run(b.text_at(byte_off, byte_len) ?? "", ROMAN, size, x, y, mut f.inks) }
+            .Text { x, y, size, byte_off, byte_len } => {
+                let t = b.text_at(byte_off, byte_len) ?? ""
+                if box_in(t) is .Some(k) { if k.0 < parts.len() { f.lay(parts[k.0], x, y, size) } }
+                else { let _ = m.words.run(t, ROMAN, size, x, y, mut f.inks) }
+            }
         }
     }
     // TeX keeps another tenth of an em clear beyond a sum's limits.
