@@ -11,4 +11,5 @@ blood build galley.cabi --release --target wasm32-unknown-unknown --emit cdylib 
 [ .build/glyphs.json -nt page/glyphs.py ] || /usr/bin/python3 page/glyphs.py .build/glyphs.json
 node page/bundle.mjs .build/galley.wasm .build/glyphs.json out/site
 for f in GUST-FONT-LICENSE OpenMono-OFL Marrow-Torn-OFL hyph-en-us.LICENSE; do cat "fonts/$f.txt"; echo; done > out/site/licences.txt
+cp page/favicon.ico page/apple-touch-icon.png out/site/
 command ls -l out/site
