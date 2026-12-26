@@ -1,5 +1,6 @@
 // The moving pictures of the page: how a line is read, how near the words stand to LaTeX, what leaves, and how fast a key is.
 import { ACCENT, CORAL, DEEP, TAU, still, clamp, ease, mix, fade, mist, dot, vessel, scene, heart, bead, tube, beat, line, bend, curve, pool, write, stamp } from './blood.js'
+import './bleed.js'
 
 const $ = id => document.getElementById(id)
 const TEXT = px => `${px}px "galley text"`, BOLD = px => `${px}px "galley bold"`, TORN = px => `${px}px "galley mark"`
@@ -52,10 +53,12 @@ export function read(rows) {
 {
   const NOTES = [['rough lecture', 273, 273], ['welcome', 206, 210], ['fourier series', 239, 254], ['heat equation', 145, 158]], LOOP = 11
   let sheets
-  scene('match', W => W < 700 ? 560 : 400, ({ W, small }) => {
-    const across = small ? 2 : 4, gap = small ? 22 : 48, w = (W - gap * (across - 1)) / across, pitch = w / 19.5
+  // The sheets grow with the page, and so does the room for them and the two lines of text below.
+  const plan = W => { const small = W < 700, across = small ? 2 : 4, gap = small ? 22 : 48, w = (W - gap * (across - 1)) / across, pitch = w / 19.5; return { small, across, gap, w, pitch, row: 20 * pitch + (small ? 84 : 78) } }
+  scene('match', W => { const { across, row } = plan(W); return Math.ceil(row * 4 / across) }, ({ W }) => {
+    const { across, gap, w, pitch, row } = plan(W)
     sheets = NOTES.map(([name, hit, n], q) => {
-      const x = q % across * (w + gap), y = Math.floor(q / across) * 285, dots = []
+      const x = q % across * (w + gap), y = Math.floor(q / across) * row, dots = []
       for (let r = 0, i = 0; i < n; r++) {
         const last = 13 + Math.floor(5 * mist(r * 2.3, q * 7 + 2))
         for (let c = 0; c < last && i < n; c++, i++) dots.push([x + pitch * (c + 1.2), y + 14 + (r + 1) * pitch * .92, i < hit, r * .11 + mist(i * 3.7, q) * .9])

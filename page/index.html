@@ -33,16 +33,12 @@ nav a:last-child{display:flex;align-items:center;gap:8px;color:var(--ink)}
 nav svg{width:20px;height:20px;fill:currentColor}
 h1{display:flex;align-items:flex-end;height:78px;margin-left:-3px;color:var(--red);font:400 112px/.72 "galley mark"}
 /* on top: what WebKit paints over a thing that moves gets a layer of its own, and the letters on the canvas are blurred there. */
-.bob{position:relative;z-index:1;font-family:"galley drop";transform-origin:50% -100px;animation:swing 7s cubic-bezier(.37,0,.63,1) both,beat 10s 7s infinite}
-.bob::before{content:"";position:absolute;left:calc(50% - 1px);bottom:calc(100% - 6px);height:150px;width:2px;background:linear-gradient(transparent,var(--red) 70%)}
+.bob{position:relative;z-index:1;font-family:"galley drop";transform-origin:44.3% -100px;animation:swing 7s cubic-bezier(.37,0,.63,1) both,beat 10s 7s infinite}
+.bob::before{content:"";position:absolute;left:calc(44.3% - 1px);bottom:calc(100% + .08em - 4px);height:150px;width:2px;background:linear-gradient(transparent,var(--red) 70%)}
 @keyframes swing{0%{rotate:13deg}14%{rotate:-10deg}28%{rotate:7.5deg}42%{rotate:-5deg}56%{rotate:3deg}70%{rotate:-1.6deg}84%{rotate:.7deg}100%{rotate:0deg}}
 /* the name bleeds, slowly, and the logo beats once it has stopped swinging */
 .name{position:relative}
-.name i{position:absolute;top:.74em;left:var(--x);width:.06em;height:var(--l);border-radius:0 0 1em 1em;background:var(--red);transform-origin:top;animation:run 7s var(--d) infinite both}
-.name i::after{content:"";position:absolute;left:-.01em;top:calc(100% - .08em);width:.08em;height:.11em;border-radius:50%/65% 65% 35% 35%;background:var(--red);animation:fall 7s var(--d) infinite both}
 @keyframes beat{0%,8%,100%{scale:1}2%{scale:1.08}4%{scale:.99}6%{scale:1.04}}
-@keyframes run{0%{transform:scaleY(0)}45%,52%{transform:scaleY(1)}75%,100%{transform:scaleY(0)}}
-@keyframes fall{0%,44%{opacity:0;transform:none}45%{opacity:1;transform:none;animation-timing-function:cubic-bezier(.5,0,.9,.6)}52%,100%{opacity:0;transform:translateY(.24em)}}
 .lead{margin-top:36px;max-width:34em;font-size:clamp(19px,1.9vw,25px);line-height:1.6;text-wrap:balance}
 .whole{white-space:nowrap}
 .go{display:flex;flex-wrap:wrap;gap:6px 28px;margin-top:16px}
@@ -103,7 +99,7 @@ footer{margin:128px 0 64px;color:var(--faint);font-size:13px}
 
 @media (max-width:860px){
  header{padding-top:86px}
- h1{font-size:82px;height:58px}
+ h1{font-size:min(82px,22vw);height:min(58px,15.5vw)}
  #places{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;margin-inline:calc(-1*var(--edge));padding-inline:var(--edge)}
  #places button{flex:none}
  .prompt{min-height:54px}
@@ -113,7 +109,7 @@ footer{margin:128px 0 64px;color:var(--faint);font-size:13px}
  pre{font-size:13px}
 }
 @media (max-width:420px){nav{gap:20px}}
-@media (prefers-reduced-motion:reduce){.bob{animation:none}.name i{display:none}}
+@media (prefers-reduced-motion:reduce){.bob{animation:none}}
 
 /* The page typed on. page/desk.js draws it. */
 #paper{position:relative;height:clamp(480px,60vh,640px);margin:12px var(--edge) 0;overflow:hidden auto;overscroll-behavior:auto;scrollbar-width:thin;scrollbar-color:#3c3c3c transparent;border:1px solid #2c2c2c;cursor:text;touch-action:pan-y;user-select:none;-webkit-user-select:none}
@@ -138,7 +134,7 @@ figure{margin:0}figure img{display:block;width:100%;height:auto;outline:1px soli
 <main>
 <header>
   <nav><a href="https://github.com/baenv/galley"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82A7.6 7.6 0 0 1 8 3.87c.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>GitHub</a></nav>
-  <h1 aria-label="galley"><span class="bob" aria-hidden="true">.</span><span class="name" aria-hidden="true">GALLEY<i style="--x:0.22em;--l:0.15em;--d:2s"></i><i style="--x:1.14em;--l:0.2em;--d:4.4s"></i><i style="--x:2.37em;--l:0.17em;--d:6.8s"></i></span></h1>
+  <h1 aria-label="galley"><span class="bob" aria-hidden="true">.</span><span class="name" data-drips=".22 1.16 2.38" data-foot=".765" aria-hidden="true">GALLEY</span></h1>
   <p class="lead">type plain lines. get a <span class="whole"><b class="stamp">LaTeX page</b>,</span> on the page you type on.</p>
   <p class="go"><a href="#install">install it</a><a href="https://github.com/baenv/galley">read the code</a></p>
 </header>
