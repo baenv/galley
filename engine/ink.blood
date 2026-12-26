@@ -48,7 +48,7 @@ pub struct Line {
 pub struct Slab {
     lines: Vec<Line>, inks: Vec<Ink>, bars: Vec<Bar>, zones: Vec<Zone>, feet: Vec<u32>, pictures: Vec<Picture>
     /// How far the last line reaches, which decides the space above a formula that follows.
-    last: f32 = 0.0
+    last: f32 = 0.0, first: f32 = 0.0, foot: f32 = 0.0, jot: f32 = 0.0
 }
 
 pub fn Slab.new() -> Slab { Slab { lines: [], inks: [], bars: [], zones: [], feet: [], pictures: [] } }

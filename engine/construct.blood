@@ -34,6 +34,7 @@ priv fn put(mut out: std.bytes.Bytes, mut parts: Vec<Formula>, move f: Formula) 
 pub fn Formula.lay(mut f: Formula, g: Formula, x: f32, y: f32, size: f32) {
     for i in g.inks { f.inks.push(Ink { x: x + i.x * size, y: y + i.y * size, size: i.size * size, ..i }) }
     for i in g.bars { f.bars.push(Bar { x: x + i.x * size, y: y + i.y * size, w: i.w * size, h: i.h * size }) }
+    for t in g.tags { f.tags.push(Tag { y: y + t.y * size, text: t.text.clone(), width: t.width * size }) }
 }
 
 /// The argument at `at`: a group, a command or a letter, and where the source goes on.
@@ -68,11 +69,11 @@ priv fn relates(s: [u8]) -> bool {
 }
 
 /// A formula in the style of a script, without the spaces around its signs, where a script's letters are `size` large.
-priv fn MathFace.script(m: MathFace, s: [u8], size: f32, deep: u64) -> Formula fails { BadMath } {
+priv fn MathFace.script(m: MathFace, s: [u8], size: f32, way: Within) -> Formula fails { BadMath } {
     let t = std.bytes.Bytes.new()
     t.push_str("\\scriptstyle ")
     t.push_bytes(s)
-    m.set_in(t.view_of(), size / m.font.math.script_scale, false, deep + 1)?
+    m.set_in(t.view_of(), size / m.font.math.script_scale, Within { display: false, small: true, deep: way.deep + 1 })?
 }
 
 /// Puts a small formula above or below, as TeX puts limits.
@@ -131,12 +132,204 @@ priv fn MathFace.brace(m: MathFace, mut f: Formula, over: bool) {
     if over { f.height = y + high } else { f.depth = 0.0 - y - low }
 }
 
-/// Sets a command math.tex does not know; answers where the source goes on, or `at` when it is none of these.
-pub fn MathFace.build(m: MathFace, s: [u8], name: [u8], at: u64, display: bool, deep: u64, mut out: std.bytes.Bytes, mut parts: Vec<Formula>) -> u64 fails { BadMath } {
+/// Writes a box as a relation, with a thick space on both sides unless it stands in a script.
+priv fn relate(mut out: std.bytes.Bytes, mut parts: Vec<Formula>, move f: Formula, spaced: bool) {
+    if spaced { out.push_str("\\;") }
+    put(mut out, mut parts, move f)
+    if spaced { out.push_str("\\;") }
+}
+
+/// An empty box.
+priv fn blank(mut out: std.bytes.Bytes, w: f32, h: f32, d: f32) {
+    out.push_str("\\text{")
+    push_char(mut out, BOX)
+    out.push_str("99999 ${(std.num.max(w, 0.0) * FINE).to_u64()} ${(std.num.max(h, 0.0) * FINE).to_u64()} ${(std.num.max(d, 0.0) * FINE).to_u64()}}")
+}
+
+/// Space of any width; math.tex goes back only in steps of three eighteenths.
+priv fn space(mut out: std.bytes.Bytes, w: f32) {
+    if w >= 0.0 { blank(mut out, w, 0.0, 0.0); return }
+    for _ in 0..std.num.min(((0.0 - w) * 6.0 + 0.5).to_u64(), 60) { out.push_str("\\!") }
+}
+
+/// Where a formula goes on after what starts at `at`, and what kind of sign that is; nothing for a space, a script
+/// or the edge of a cell.
+priv fn atom(s: [u8], at: u64) -> (Option<math.tex.AtomKind>, u64) {
+    let c = s[at]
+    if is_gap(c) || c == '&' || c == '~' { return (.None, at + 1) }
+    if c == '^' || c == '_' { return match try argument(s, at + 1) { .Ok(a) => (.None, a.2), .Err(_) => (.None, at + 1) } }
+    if c == '{' { return (.Some(.Ord), std.num.max(group_end(s, at), at + 1)) }
+    if c != '\\' { let k = char_at(s, at); return (.Some(if k.cp < 0x80 { math.tex.classify_ascii(k.cp) } else { .Ord }), at + k.len) }
+    let end = std.num.min(std.num.max(word_at(s, at + 1), at + 2), s.len())
+    let name = s[at + 1..end]
+    if name.len() == 0 { return (.None, end) }
+    if is_one(name, "left") { return (.Some(.Inner), fenced(s, end)) }
+    if is_one(name, "begin") { if environment(s, end) is .Some(e) { return (.Some(.Ord), e.1) } }
+    if name.len() == 1 && !(name[0] >= 'A' && name[0] <= 'z' && name[0] != '\\' && name[0] != '_') {
+        return (if name[0] == '{' { .Some(.Open) } else if name[0] == '}' { .Some(.Close) } else if name[0] == '%' || name[0] == '#' || name[0] == '$' || name[0] == '&' { .Some(.Ord) } else { .None }, end)
+    }
+    if is_one(name, "quad qquad right end middle displaystyle textstyle scriptstyle limits nolimits hspace mkern kern hskip mskip \\") { return (.None, end) }
+    if is_one(name, "operatorname overbrace underbrace") || math.tex.lookup_operator(name) is .Some(_) { return (.Some(.Op), end) }
+    if is_one(name, "stackrel xrightarrow xleftarrow mathrel") { return (.Some(.Rel), end) }
+    if math.tex.lookup_symbol(name) is .Some(k) { return (.Some(k.kind), end) }
+    if sign_of(name) is .Some(k) { return (.Some(if k.1 >= RELATES { .Rel } else if k.1 == JOINS { .Bin } else { .Ord }), end) }
+    (.Some(.Ord), end)
+}
+
+/// Past the \\right that belongs to the \\left before `from`.
+priv fn fenced(s: [u8], from: u64) -> u64 {
+    let deep: u64 = 0
+    let i = from
+    while i < s.len() {
+        if s[i] != '\\' { i += 1; continue }
+        let end = std.num.min(std.num.max(word_at(s, i + 1), i + 2), s.len())
+        if is_one(s[i + 1..end], "left") { deep += 1 }
+        if is_one(s[i + 1..end], "right") {
+            if deep == 0 { return fence(s, end) }
+            deep -= 1
+        }
+        i = end
+    }
+    s.len()
+}
+
+/// Past the bracket at `at` that follows \\left, \\middle or \\right.
+priv fn fence(s: [u8], at: u64) -> u64 {
+    let i = past(s, at)
+    if i >= s.len() { return i }
+    if s[i] == '\\' { std.num.min(std.num.max(word_at(s, i + 1), i + 2), s.len()) } else { i + char_at(s, i).len }
+}
+
+/// What the last thing before `at` is.
+priv fn before(s: [u8], at: u64) -> Option<math.tex.AtomKind> {
+    let last: Option<math.tex.AtomKind> = .None
+    let i: u64 = 0
+    // Only what stands in the same group counts, and that is found from its start.
+    let from: u64 = 0
+    let open: Vec<u64> = []
+    while i < at {
+        if s[i] == '\\' { i += 2; continue }
+        if s[i] == '{' { open.push(i + 1) }
+        if s[i] == '}' { let _ = try open.pop() }
+        i += 1
+    }
+    if open.len() > 0 { from = open[open.len() - 1] }
+    i = from
+    while i < at {
+        let a = atom(s, i)
+        // A \\left that is still open here.
+        if a.1 > at { i = std.num.min(std.num.max(word_at(s, i + 1), i + 2), at); last = .None; if i < at { i = std.num.min(fence(s, i), at) }; continue }
+        if s[i] == '&' { last = .None } else if a.0 is .Some(k) { last = .Some(k) } else if s[i] == '\\' { last = .None }
+        i = a.1
+    }
+    last
+}
+
+/// Writes a box as the name of a function, with the thin spaces TeX puts beside one.
+priv fn operate(mut out: std.bytes.Bytes, mut parts: Vec<Formula>, move f: Formula, s: [u8], at: u64, next: u64) {
+    if before(s, at) is .Some(k) { if k is .Ord | .Close | .Op | .Inner { out.push_str("\\,") } }
+    put(mut out, mut parts, move f)
+    space_after(mut out, s, next)
+}
+
+priv fn space_after(mut out: std.bytes.Bytes, s: [u8], next: u64) {
+    let i = past(s, next)
+    if i >= s.len() || s[i] == '}' || s[i] == '^' || s[i] == '_' { return }
+    // Another function's name brings its own space.
+    if atom(s, i).0 is .Some(k) { if k is .Ord | .Inner { out.push_str("\\,") } }
+}
+
+/// Sets a formula on a line of its own `width` wide, beside a number `tag` wide. When it is too long the spaces
+/// around its + and - give way, as in TeX; when that is not enough, the number goes below it.
+pub fn MathFace.show(m: MathFace, src: [u8], size: f32, width: f32, tag: f32, mut below: bool) -> Formula fails { BadMath } {
+    let way = Within { display: true, room: width / size, tag: tag / size }
+    let f = m.set_in(src, size, way)?
+    if in_rows(src) { return f }
+    let t = bare_equation(src)
+    let s = src[t.from..t.to]
+    let need = if tag > 0.0 { tag + size } else { 0.0 }
+    if f.width + need <= width { return f }
+    let give = spaces(s).to_f32() * size * 8.0 / 18.0
+    let goal = width - need
+    if f.width - give > goal { below = tag > 0.0; goal = width }
+    if give == 0.0 || f.width <= goal { return f }
+    let by = std.num.min(f.width - goal, give)
+    // A fraction beside the sign brings a space of its own, so the first try may be a little too wide.
+    for _ in 0..3 {
+        let g = m.set_in(narrowed(s, 4.0 / 18.0 * (1.0 - by / give)).view_of(), size, way)?
+        f = g
+        if f.width <= goal + 0.01 || by >= give { break }
+        by = std.num.min(by + f.width - goal, give)
+    }
+    f
+}
+
+/// How many signs join two things at the top of a formula.
+priv fn spaces(s: [u8]) -> u64 {
+    let n: u64 = 0
+    joints(s, mut n)
+    n
+}
+
+priv fn joints(s: [u8], mut n: u64) -> Vec<Slice> {
+    let out: Vec<Slice> = []
+    let last: Option<math.tex.AtomKind> = .None
+    let i: u64 = 0
+    while i < s.len() {
+        let a = atom(s, i)
+        let to = std.num.max(a.1, i + 1)
+        if a.0 is .Some(k) {
+            let kind = k
+            if k is .Bin { if last is .Some(l) { if l is .Bin | .Op | .Rel | .Open | .Punct { kind = .Ord } } else { kind = .Ord } }
+            if kind is .Bin { out.push(Slice { from: i, to }); n += 1 }
+            last = .Some(kind)
+        }
+        i = to
+    }
+    out
+}
+
+/// The formula with `space` on both sides of those signs.
+priv fn narrowed(s: [u8], w: f32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let n: u64 = 0
+    let at: u64 = 0
+    for j in joints(s, mut n) {
+        out.push_bytes(s[at..j.from])
+        blank(mut out, w, 0.0, 0.0)
+        out.push_byte('{')
+        out.push_bytes(s[j.from..j.to])
+        out.push_byte('}')
+        blank(mut out, w, 0.0, 0.0)
+        at = j.to
+    }
+    out.push_bytes(s[at..s.len()])
+    out
+}
+
+/// Puts the scripts that follow at `at` above and below the formula, never beside it; answers where the source goes on.
+priv fn MathFace.limits(m: MathFace, mut f: Formula, s: [u8], at: u64, way: Within) -> u64 fails { BadMath } {
+    let next = at
+    for _ in 0..2 {
+        let i = past(s, next)
+        if i >= s.len() || (s[i] != '^' && s[i] != '_') { break }
+        let b = argument(s, i + 1)?
+        m.limit(mut f, m.script(s[b.0..b.1], 1.0, way)?, s[i] == '^')
+        next = b.2
+    }
+    next
+}
+
+/// Wide accents by width, from the font's table of horizontal signs.
+const HATS: [(u32, f32); 7] = [(2280, 0.645), (2290, 0.769), (2300, 0.92), (2310, 1.101), (2320, 1.321), (2330, 1.582), (2340, 1.897)]
+const WAVES: [(u32, f32); 7] = [(2282, 0.653), (2292, 0.779), (2302, 0.932), (2312, 1.116), (2322, 1.336), (2332, 1.6), (2342, 1.916)]
+
+/// Sets a command math.tex does not know; answers where the source goes on, or nothing when it is none of these.
+pub fn MathFace.build(m: MathFace, s: [u8], name: [u8], at: u64, way: Within, mut out: std.bytes.Bytes, mut parts: Vec<Formula>) -> Option<u64> fails { BadMath } {
     let sign = accent(name)
     if sign != 0 {
         let a = argument(s, at)?
-        let f = m.set_in(s[a.0..a.1], 1.0, false, deep + 1)?
+        let f = m.set_in(s[a.0..a.1], 1.0, Within { display: false, ..way.inner() })?
         let middle = f.width / 2.0
         if f.inks.len() == 1 && f.bars.len() == 0 && f.inks[0].face == MATH {
             // An accent leans with its letter.
@@ -151,43 +344,32 @@ pub fn MathFace.build(m: MathFace, s: [u8], name: [u8], at: u64, display: bool, 
         for k in 0..n { f.inks.push(Ink { glyph: g.to_u32(), face: MATH, size: 1.0, x: x + 0.2 * (k.to_f32() - (n - 1).to_f32() / 2.0), y }) }
         f.height = std.num.max(f.height, y + m.edges.high[g.to_u64()])
         put(mut out, mut parts, move f)
-        return a.2
+        return .Some(a.2)
     }
     if is_one(name, "overset underset stackrel") {
         let a = argument(s, at)?
         let b = argument(s, a.2)?
-        let f = m.set_in(s[b.0..b.1], 1.0, false, deep + 1)?
-        m.limit(mut f, m.script(s[a.0..a.1], 1.0, deep)?, name[0] != 'u')
+        let f = m.set_in(s[b.0..b.1], 1.0, Within { display: false, ..way.inner() })?
+        m.limit(mut f, m.script(s[a.0..a.1], 1.0, way)?, name[0] != 'u')
         let rel = name[0] == 's' || relates(s[b.0..b.1])
-        if rel { out.push_str("\\;") }
-        put(mut out, mut parts, move f)
-        if rel { out.push_str("\\;") }
-        return b.2
+        relate(mut out, mut parts, move f, rel && !way.small)
+        return .Some(b.2)
     }
     if is_one(name, "overbrace underbrace") {
         let over = name[0] == 'o'
         let a = argument(s, at)?
-        let f = m.set_in(s[a.0..a.1], 1.0, display, deep + 1)?
+        let f = m.set_in(s[a.0..a.1], 1.0, way.inner())?
         m.brace(mut f, over)
-        let next = a.2
-        // What is said of the brace stands above or below it, never beside it.
-        for _ in 0..2 {
-            let i = next
-            while i < s.len() && is_gap(s[i]) { i += 1 }
-            if i >= s.len() || (s[i] != '^' && s[i] != '_') { break }
-            let b = argument(s, i + 1)?
-            m.limit(mut f, m.script(s[b.0..b.1], 1.0, deep)?, s[i] == '^')
-            next = b.2
-        }
-        put(mut out, mut parts, move f)
-        return next
+        let next = m.limits(mut f, s, a.2, way)?
+        operate(mut out, mut parts, move f, s, at - name.len() - 1, next)
+        return .Some(next)
     }
     if is_one(name, "boxed") {
         let a = argument(s, at)?
-        let f = m.set_in(s[a.0..a.1], 1.0, true, deep + 1)?
+        let f = m.set_in(s[a.0..a.1], 1.0, Within { display: true, ..way.inner() })?
         // \fboxsep is 3 pt and \fboxrule 0.4 pt.
         let (gap, line): (f32, f32) = (0.274, 0.0365)
-        let g = Formula { width: f.width + 2.0 * (gap + line), height: f.height + gap + line, depth: f.depth + gap + line, inks: [], bars: [] }
+        let g = Formula { width: f.width + 2.0 * (gap + line), height: f.height + gap + line, depth: f.depth + gap + line, inks: [], bars: [], tags: [] }
         g.lay(f, gap + line, 0.0, 1.0)
         let tall = g.height + g.depth
         g.bars.push(Bar { x: 0.0, y: 0.0 - g.depth, w: g.width, h: line })
@@ -195,7 +377,7 @@ pub fn MathFace.build(m: MathFace, s: [u8], name: [u8], at: u64, display: bool, 
         g.bars.push(Bar { x: 0.0, y: 0.0 - g.depth, w: line, h: tall })
         g.bars.push(Bar { x: g.width - line, y: 0.0 - g.depth, w: line, h: tall })
         put(mut out, mut parts, move g)
-        return a.2
+        return .Some(a.2)
     }
     if is_one(name, "substack") {
         let a = argument(s, at)?
@@ -206,14 +388,14 @@ pub fn MathFace.build(m: MathFace, s: [u8], name: [u8], at: u64, display: bool, 
         while i <= a.1 {
             let cut = i + 1 < a.1 && s[i] == '\\' && s[i + 1] == '\\' && braces == 0
             if i == a.1 || cut {
-                rows.push(m.script(s[from..i], 1.0, deep)?)
+                rows.push(m.script(s[from..i], 1.0, way)?)
                 from = i + 2
             }
             if i < a.1 && s[i] == '{' { braces += 1 }
             if i < a.1 && s[i] == '}' && braces > 0 { braces -= 1 }
             i += if i < a.1 && s[i] == '\\' { 2 } else { 1 }
         }
-        let g = Formula { width: 0.0, height: 0.0, depth: 0.0, inks: [], bars: [] }
+        let g = Formula { width: 0.0, height: 0.0, depth: 0.0, inks: [], bars: [], tags: [] }
         for r in rows { g.width = std.num.max(g.width, r.width) }
         let y: f32 = 0.0
         for k in 0..rows.len() {
@@ -221,16 +403,12 @@ pub fn MathFace.build(m: MathFace, s: [u8], name: [u8], at: u64, display: bool, 
             g.lay(rows[k], (g.width - rows[k].width) / 2.0, y, 1.0)
         }
         if rows.len() > 0 {
-            // The lines stand around the axis, as a matrix does.
-            let (top, foot) = (rows[0].height, rows[rows.len() - 1].depth - y)
-            let up = m.font.math.axis_height - (top - foot) / 2.0
-            for i in mut g.inks { i.y += up }
-            for i in mut g.bars { i.y += up }
-            g.height = top + up
-            g.depth = foot - up
+            g.height = rows[0].height
+            g.depth = rows[rows.len() - 1].depth - y
+            m.centre(mut g)
         }
         put(mut out, mut parts, move g)
-        return a.2
+        return .Some(a.2)
     }
     if is_one(name, "xrightarrow xleftarrow") {
         let from = at
@@ -240,25 +418,246 @@ pub fn MathFace.build(m: MathFace, s: [u8], name: [u8], at: u64, display: bool, 
             let end = from
             while end < s.len() && s[end] != ']' { end += 1 }
             if end == s.len() { fail BadMath { why: "a command lacks its {argument}" } }
-            under = .Some(m.script(s[from + 1..end], 1.0, deep)?)
+            under = .Some(m.script(s[from + 1..end], 1.0, way)?)
             from = end + 1
         }
         let a = argument(s, from)?
-        let above = m.script(s[a.0..a.1], 1.0, deep)?
+        let above = m.script(s[a.0..a.1], 1.0, way)?
         let wide = above.width
         if under is .Some(u) { wide = std.num.max(wide, u.width) }
         let left = name[1] == 'l'
         let g = m.edges.glyph(if left { 0x2190 } else { 0x2192 })
         let w = std.num.max(wide * m.font.math.script_scale + 0.55, 1.0)
         let axis = m.font.math.axis_height
-        let f = Formula { width: w, height: axis + 0.12, depth: 0.0, inks: [Ink { glyph: g.to_u32(), face: MATH, size: 1.0, x: if left { 0.0 } else { w - 1.0 }, y: 0.0 }], bars: [] }
+        let f = Formula { width: w, height: axis + 0.12, depth: 0.0, inks: [Ink { glyph: g.to_u32(), face: MATH, size: 1.0, x: if left { 0.0 } else { w - 1.0 }, y: 0.0 }], bars: [], tags: [] }
         if w > 1.01 { f.bars.push(Bar { x: if left { 0.5 } else { 0.058 }, y: axis - 0.02, w: w - 0.558, h: 0.04 }) }
         m.limit(mut f, above, true)
         if under is .Some(u) { m.limit(mut f, u, false) }
-        out.push_str("\\;")
-        put(mut out, mut parts, move f)
-        out.push_str("\\;")
-        return a.2
+        relate(mut out, mut parts, move f, !way.small)
+        return .Some(a.2)
     }
-    at
+    if sign_of(name) is .Some(k) {
+        let g = m.edges.glyph(k.0)
+        if g == 0 { return .None }
+        let i = g.to_u64()
+        let f = Formula { width: m.edges.width(g), height: m.edges.high[i], depth: 0.0 - m.edges.low[i], inks: [Ink { glyph: g.to_u32(), face: MATH, size: 1.0, x: 0.0, y: 0.0 }], bars: [], tags: [] }
+        if k.1 == JOINS {
+            if !way.small { out.push_str("\\:") }
+            put(mut out, mut parts, move f)
+            if !way.small { out.push_str("\\:") }
+            return .Some(at)
+        }
+        if k.1 == FOLLOWS { out.push_str("\\;") }
+        relate(mut out, mut parts, move f, k.1 >= RELATES && !way.small)
+        if k.1 == FOLLOWS { out.push_str("\\;") }
+        return .Some(at)
+    }
+    if is_one(name, "operatorname") {
+        let star = at < s.len() && s[at] == '*'
+        let a = argument(s, if star { at + 1 } else { at })?
+        let t = std.bytes.Bytes.new()
+        t.push_str("\\mathrm{")
+        // math.tex drops a space within upright letters.
+        for i in a.0..a.1 { if starts(s, i, b"\\,") { t.push_str("}\\,\\mathrm{") } else if !(i > a.0 && s[i] == ',' && s[i - 1] == '\\') { t.push_byte(s[i]) } }
+        t.push_byte('}')
+        let f = m.set_in(t.view_of(), 1.0, Within { display: false, ..way.inner() })?
+        let next = a.2
+        if star && way.display {
+            next = m.limits(mut f, s, next, way)?
+            operate(mut out, mut parts, move f, s, at - name.len() - 1, next)
+            return .Some(next)
+        }
+        if before(s, at - name.len() - 1) is .Some(k) { if k is .Ord | .Close | .Op | .Inner { out.push_str("\\,") } }
+        put(mut out, mut parts, move f)
+        for _ in 0..2 {
+            let i = past(s, next)
+            if i >= s.len() || (s[i] != '^' && s[i] != '_') { break }
+            let b = argument(s, i + 1)?
+            out.push_byte(s[i])
+            out.push_byte('{')
+            out.push_bytes(m.plain(s[b.0..b.1], Within { small: true, ..way.inner() }, mut parts)?.view_of())
+            out.push_byte('}')
+            next = b.2
+        }
+        space_after(mut out, s, next)
+        return .Some(next)
+    }
+    if is_one(name, "widehat widetilde") {
+        let a = argument(s, at)?
+        let f = m.set_in(s[a.0..a.1], 1.0, Within { display: false, ..way.inner() })?
+        let list = if name[4] == 'h' { HATS } else { WAVES }
+        let middle = f.width / 2.0
+        if f.inks.len() == 1 && f.bars.len() == 0 && f.inks[0].face == MATH { middle = math.tex.MathFont.top_accent(m.font, f.inks[0].glyph.to_u16()) ?? middle }
+        let k: u64 = 0
+        while k < 6 && list[k + 1].1 <= f.width { k += 1 }
+        let y = std.num.max(f.height - m.font.math.accent_base_height, 0.0)
+        f.inks.push(Ink { glyph: list[k].0, face: MATH, size: 1.0, x: middle - list[k].1 / 2.0, y })
+        f.height = std.num.max(f.height, y + m.edges.high[list[k].0.to_u64()])
+        put(mut out, mut parts, move f)
+        return .Some(a.2)
+    }
+    if is_one(name, "underline") {
+        let a = argument(s, at)?
+        let f = m.set_in(s[a.0..a.1], 1.0, way.inner())?
+        let line = m.font.math.overbar_rule_thickness
+        f.bars.push(Bar { x: 0.0, y: 0.0 - f.depth - 4.0 * line, w: f.width, h: line })
+        f.depth += 5.0 * line
+        put(mut out, mut parts, move f)
+        return .Some(a.2)
+    }
+    if is_one(name, "overrightarrow overleftarrow") {
+        let a = argument(s, at)?
+        let f = m.set_in(s[a.0..a.1], 1.0, way.inner())?
+        let left = name[4] == 'l'
+        let g = m.edges.glyph(if left { 0x2190 } else { 0x2192 })
+        let w = std.num.max(f.width, 1.0)
+        let shift = (w - f.width) / 2.0
+        let h = Formula { width: w, height: f.height + 0.53, depth: f.depth, inks: [], bars: [], tags: [] }
+        h.lay(f, shift, 0.0, 1.0)
+        let y = f.height + 0.01
+        h.inks.push(Ink { glyph: g.to_u32(), face: MATH, size: 1.0, x: if left { 0.0 } else { w - 1.0 }, y })
+        if w > 1.01 { h.bars.push(Bar { x: if left { 0.5 } else { 0.058 }, y: y + m.font.math.axis_height - 0.02, w: w - 0.558, h: 0.04 }) }
+        put(mut out, mut parts, move h)
+        return .Some(a.2)
+    }
+    if is_one(name, "not") {
+        let i = past(s, at)
+        if i >= s.len() { return .None }
+        if s[i] == '=' { out.push_str("\\neq "); return .Some(i + 1) }
+        let a = argument(s, at)?
+        if is_one(s[a.0..a.1], "\\in") { out.push_str("\\notin "); return .Some(a.2) }
+        let f = m.set_in(s[a.0..a.1], 1.0, Within { display: false, ..way.inner() })?
+        // The bar's ink lies left of where it is put.
+        f.inks.push(Ink { glyph: m.edges.glyph(0x338).to_u32(), face: MATH, size: 1.0, x: f.width / 2.0 + 0.2635, y: 0.0 })
+        f.height = std.num.max(f.height, 0.75)
+        f.depth = std.num.max(f.depth, 0.25)
+        relate(mut out, mut parts, move f, relates(s[a.0..a.1]) && !way.small)
+        return .Some(a.2)
+    }
+    if is_one(name, "pmod") {
+        let a = argument(s, at)?
+        out.push_str(if way.display { "\\quad(\\mathrm{mod}\\,\\," } else { "\\,\\;(\\mathrm{mod}\\,\\," })
+        out.push_bytes(m.plain(s[a.0..a.1], way.inner(), mut parts)?.view_of())
+        out.push_byte(')')
+        return .Some(a.2)
+    }
+    if is_one(name, "cfrac") {
+        let from = at
+        if option(s, at) is .Some(o) { from = o.1 }
+        let a = argument(s, from)?
+        let b = argument(s, a.2)?
+        out.push_str("{\\dfrac{\\displaystyle ")
+        blank(mut out, 0.0, STRUT_UP, STRUT_DOWN)
+        out.push_bytes(m.plain(s[a.0..a.1], Within { display: true, ..way.inner() }, mut parts)?.view_of())
+        out.push_str("}{\\displaystyle ")
+        out.push_bytes(m.plain(s[b.0..b.1], Within { display: true, ..way.inner() }, mut parts)?.view_of())
+        out.push_str("}}")
+        return .Some(b.2)
+    }
+    if is_one(name, "binom dbinom tbinom") {
+        let a = argument(s, at)?
+        let b = argument(s, a.2)?
+        if name[0] == 't' || (!way.display && name[0] != 'd') {
+            let t = std.bytes.Bytes.new()
+            t.push_bytes(s[a.0..a.1])
+            t.push_str("\\\\")
+            t.push_bytes(s[b.0..b.1])
+            if m.table(b"smallmatrix", t.view_of(), Within { small: true, ..way.inner() })? is .Some(f) { out.push_str("\\left("); put(mut out, mut parts, move f); out.push_str("\\right)") }
+            return .Some(b.2)
+        }
+        out.push_str("\\left(\\begin{matrix}")
+        out.push_bytes(m.plain(s[a.0..a.1], way.inner(), mut parts)?.view_of())
+        out.push_str("\\\\")
+        out.push_bytes(m.plain(s[b.0..b.1], way.inner(), mut parts)?.view_of())
+        out.push_str("\\end{matrix}\\right)")
+        return .Some(b.2)
+    }
+    if is_one(name, "phantom hphantom vphantom") {
+        let a = argument(s, at)?
+        let f = m.set_in(s[a.0..a.1], 1.0, way.inner())?
+        blank(mut out, if name[0] == 'v' { 0.0 } else { f.width }, if name[0] == 'h' { 0.0 } else { f.height }, if name[0] == 'h' { 0.0 } else { f.depth })
+        return .Some(a.2)
+    }
+    if is_one(name, "strut mathstrut") { blank(mut out, 0.0, if name[0] == 's' { STRUT_UP } else { 0.75 }, if name[0] == 's' { STRUT_DOWN } else { 0.25 }); return .Some(at) }
+    if is_one(name, "hspace mspace") {
+        let a = argument(s, if at < s.len() && s[at] == '*' { at + 1 } else { at })?
+        let .Some(l) = length(s, a.0) else { fail BadMath { why: "a length such as 4pt is missing" } }
+        space(mut out, l.0)
+        return .Some(a.2)
+    }
+    if is_one(name, "mkern kern hskip mskip") {
+        let .Some(l) = length(s, at) else { fail BadMath { why: "a length such as 4pt is missing" } }
+        space(mut out, l.0)
+        return .Some(l.1)
+    }
+    if is_one(name, "mathfrak") {
+        let a = argument(s, at)?
+        for b in s[a.0..a.1] { push_char(mut out, fraktur(b)) }
+        return .Some(a.2)
+    }
+    if is_one(name, "bm boldsymbol") {
+        let a = argument(s, at)?
+        let t = std.bytes.Bytes.new()
+        thicken(mut t, s[a.0..a.1])
+        out.push_byte('{')
+        out.push_bytes(m.plain(t.view_of(), way.inner(), mut parts)?.view_of())
+        out.push_byte('}')
+        return .Some(a.2)
+    }
+    if is_one(name, "mathop mathrel mathbin mathord mathopen mathclose mathpunct mathinner") {
+        let a = argument(s, at)?
+        let f = m.set_in(s[a.0..a.1], 1.0, way.inner())?
+        if is_one(name, "mathop") {
+            let next = a.2
+            let i = past(s, next)
+            let forced = starts(s, i, b"\\limits")
+            if forced { next = i + 7 }
+            if way.display || forced { next = m.limits(mut f, s, next, way)? }
+            operate(mut out, mut parts, move f, s, at - name.len() - 1, next)
+            return .Some(next)
+        }
+        if is_one(name, "mathbin") && !way.small { out.push_str("\\:"); put(mut out, mut parts, move f); out.push_str("\\:"); return .Some(a.2) }
+        relate(mut out, mut parts, move f, is_one(name, "mathrel") && !way.small)
+        return .Some(a.2)
+    }
+    if is_one(name, "left") {
+        // A \\middle is as tall as the brackets at the ends: each part becomes a pair, held up to the same height.
+        let end = fenced(s, at)
+        let cuts: Vec<u64> = []
+        let i = fence(s, at)
+        while i < end {
+            if s[i] != '\\' { i += 1; continue }
+            let to = std.num.min(std.num.max(word_at(s, i + 1), i + 2), end)
+            if is_one(s[i + 1..to], "left") { i = fenced(s, to); continue }
+            if is_one(s[i + 1..to], "middle") { cuts.push(i) }
+            i = to
+        }
+        if cuts.len() == 0 { return .None }
+        let last = end
+        while last > at && !(s[last - 1] == '\\' && starts(s, last, b"right")) { last -= 1 }
+        if last == at { return .None }
+        last -= 1
+        let (up, down): (f32, f32) = (0.0, 0.0)
+        let from = fence(s, at)
+        for k in 0..cuts.len() + 1 {
+            let to = if k < cuts.len() { cuts[k] } else { last }
+            let f = m.set_in(s[from..to], 1.0, way.inner())?
+            up = std.num.max(up, f.height)
+            down = std.num.max(down, f.depth)
+            from = if k < cuts.len() { fence(s, to + 7) } else { to }
+        }
+        let head = at
+        from = fence(s, at)
+        for k in 0..cuts.len() + 1 {
+            let to = if k < cuts.len() { cuts[k] } else { last }
+            if k > 0 { out.push_str("\\!") }
+            out.push_str("\\left")
+            out.push_bytes(s[head..from])
+            blank(mut out, 0.0, up, down)
+            out.push_bytes(m.plain(s[from..to], way.inner(), mut parts)?.view_of())
+            if k < cuts.len() { out.push_str("\\right."); head = to + 7; from = fence(s, head) } else { out.push_bytes(s[last..end]) }
+        }
+        return .Some(end)
+    }
+    .None
 }

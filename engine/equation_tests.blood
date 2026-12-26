@@ -70,3 +70,78 @@ test "accents, braces, arrows and frames are set" {
         assert refused
     }
 }
+
+/// What the formulas of a note say once its own commands are replaced.
+priv fn said_of(s: str) -> str {
+    let n = Note.read(std.bytes.of_str(s), Names.none(), 0)
+    let out = ""
+    for p in n.pieces { if p.said > 0 { out.push("<${n.said[(p.said - 1).to_u64()].text.to_str() ?? ""}>") } }
+    out
+}
+
+test "a writer's own commands hold in the whole note" {
+    assert said_of("$$\\R$$ $$\\newcommand{\\R}{\\mathbb{R}}$$") == "<\\mathbb{R}><>"
+    assert said_of("$$\\newcommand\\x[2][3]{#1_{#2}}$$ $$\\x{i}\\x[4]{i}$$") == "<><3_{i}4_{i}>"
+    assert said_of("$$\\DeclareMathOperator*{\\am}{arg\\,min}$$ $$\\am_x$$") == "<><\\operatorname*{arg\\,min}_x>"
+    // A letter does not run into the command before it.
+    assert said_of("$$\\def\\y{y}\\def\\p#1{#1x\\mathbf#1}$$ $$\\frac\\y2\\p\\alpha$$") == "<><\\frac y2\\alpha x\\mathbf\\alpha>"
+    // A command that calls itself ends, and is then unknown.
+    let n = Note.read(b"$\\newcommand{\\a}{\\a\\a\\a}\\a$", Names.none(), 0)
+    assert n.said[0].text.len() < 200_000
+}
+
+test "a paragraph of definitions leaves nothing on the page, and goes to the preamble" {
+    provide { std.sys.Host } {
+        let f = test_fonts()?
+        let a = Book.new()
+        let b = Book.new()
+        a.set(f, Note.read(b"one\n\n$$\\newcommand{\\R}{\\mathbb{R}}$$\n\ntwo", Names.none(), 0))
+        b.set(f, Note.read(b"one\n\ntwo", Names.none(), 0))
+        assert a.pages[0].lines.len() == b.pages[0].lines.len() && a.problems.len() == 0
+        for i in 0..a.pages[0].lines.len() { assert a.pages[0].lines[i].y == b.pages[0].lines[i].y }
+    }
+}
+
+test "every command that was missing is set" {
+    provide { std.sys.Host } {
+        let m = test_fonts()?.math
+        for k in NAMES { let f = m.set(std.bytes.of_str("a\\${k.0} b"), 10.0, true)?; assert f.inks.len() == 3 }
+        for s in ["\\begin{vmatrix}a&b\\\\c&d\\end{vmatrix}", "\\begin{array}{l|r}a&b\\\\\\hline c&d\\end{array}", "\\begin{multline}a\\\\b\\\\c\\end{multline}", "\\cfrac{1}{1+\\cfrac1x}", "\\left(a\\middle|b\\right)", "\\mathfrak{g}", "\\overrightarrow{AB}", "a\\pmod{n}", "\\binom nk", "a\\mathbin{b}c", "\\mathop{a}_b", "a\\phantom{b}\\hspace{4pt}c", "\\not\\equiv"] {
+            let f = m.set(std.bytes.of_str(s), 10.0, true)?
+            assert f.inks.len() > 0 && f.width > 0.0
+        }
+        // What is broken is told, and does not stop anything.
+        for s in ["\\begin{array}{c}", "\\left(a\\middle", "\\not", "\\hspace{x}", "\\underline", "\\binom n", "\\begin{array}a\\end{array}"] {
+            assert (try m.set(std.bytes.of_str(s), 10.0, true)) is .Err(_)
+        }
+    }
+}
+
+test "rows stand at LaTeX's distances" {
+    provide { std.sys.Host } {
+        let m = test_fonts()?.math
+        // 16.6 pt from line to line, and what "\\[8pt]" adds.
+        let f = m.set(b"\\begin{align}a&=b\\\\c&=d\\\\[8pt]e&=f\\end{align}", 10.95, true)?
+        let (a, c, e) = (f.inks[0].y, f.inks[3].y, f.inks[6].y)
+        assert (a - c - 16.6).abs() < 0.02 && (c - e - 24.6).abs() < 0.02
+        // Both sides of the signs keep to one line.
+        assert (f.inks[1].x - f.inks[4].x).abs() < 0.01
+        let g = m.set(b"\\begin{gather}a\\\\bbbb\\end{gather}", 10.95, true)?
+        assert g.inks[0].x > 2.0
+        let t = m.set(b"\\begin{array}{|c|}\\hline a\\\\\\hline b\\\\\\hline\\end{array}", 10.0, true)?
+        assert t.bars.len() == 5
+    }
+}
+
+test "an equation too long for the line gives up its spaces" {
+    provide { std.sys.Host } {
+        let m = test_fonts()?.math
+        let below = false
+        let free = m.set(b"a+b+c+d+e", 10.0, true)?.width
+        assert (m.show(b"a+b+c+d+e", 10.0, free, 0.0, mut below)?.width - free).abs() < 0.01
+        assert m.show(b"a+b+c+d+e", 10.0, free - 5.0, 0.0, mut below)?.width <= free - 4.99 && !below
+        // With no room for the number beside it, the number goes below.
+        let _ = m.show(b"\\begin{equation}a+b+c+d+e\\end{equation}", 10.0, free - 5.0, 20.0, mut below)?
+        assert below
+    }
+}

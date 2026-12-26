@@ -1,0 +1,306 @@
+/// Rows and columns of formulas: aligned equations, matrices and arrays, with LaTeX's own distances. All lengths
+/// are parts of an em of 10.95 pt.
+namespace galley
+
+/// How a formula within another one is set. `room` is the width of the line it has to itself, or 0, and `tag` the
+/// width its number takes there.
+@derive(Copy)
+pub struct Within { display: bool, small: bool = false, deep: u64 = 0, room: f32 = 0.0, tag: f32 = 0.0 }
+
+/// The same for what stands inside.
+pub fn Within.inner(w: Within) -> Within { Within { display: w.display, small: w.small, deep: w.deep + 1 } }
+
+/// TeX's strut: how far a line reaches up and down when nothing in it is taller.
+const STRUT_UP: f32 = 0.8694
+const STRUT_DOWN: f32 = 0.3726
+/// \arraycolsep, twice, and also \minalignsep.
+const APART: f32 = 0.9132
+const RULE: f32 = 0.0365
+
+/// How the rows of a table stand: the least distance of baselines, the least space between two rows, and the space
+/// they get when there is less.
+priv struct Look { style: str = "", up: f32 = STRUT_UP, down: f32 = STRUT_DOWN, base: f32 = 0.0, least: f32 = 0.0, gap: f32 = 0.0 }
+
+/// One row of a table's source: its cells, the space asked for below it, and the lines above it.
+priv struct Cells { cells: Vec<Slice>, below: f32 = 0.0, rules: u64 = 0 }
+
+/// The body of the environment that opens at `at`, whose name ends at `from`, and where the source goes on.
+priv fn environment(s: [u8], from: u64) -> Option<(u64, u64)> {
+    let deep: u64 = 0
+    let i = from
+    while i < s.len() {
+        if s[i] != '\\' { i += 1; continue }
+        let end = word_at(s, i + 1)
+        if end == i + 1 { i += 2; continue }
+        if is_one(s[i + 1..end], "begin") { deep += 1 }
+        if is_one(s[i + 1..end], "end") {
+            if deep == 0 { return .Some((i, std.num.max(group_end(s, end), end))) }
+            deep -= 1
+        }
+        i = end
+    }
+    .None
+}
+
+/// A length such as "4pt" or "-1.5em" that starts at `at`, and where it ends; nothing when none does.
+priv fn length(s: [u8], at: u64) -> Option<(f32, u64)> {
+    let i = at
+    while i < s.len() && is_gap(s[i]) { i += 1 }
+    let back = i < s.len() && s[i] == '-'
+    if back { i += 1 }
+    let (v, part): (f32, f32) = (0.0, 0.0)
+    let from = i
+    while i < s.len() && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.') {
+        if s[i] == '.' { part = 1.0 }
+        else { v = v * 10.0 + (s[i] - '0').to_f32(); part *= 10.0 }
+        i += 1
+    }
+    if i == from { return .None }
+    if part > 0.0 { v /= part }
+    while i < s.len() && s[i] == ' ' { i += 1 }
+    if i + 2 > s.len() { return .None }
+    let unit = s[i..i + 2]
+    let k: f32 = if is_one(unit, "pt") { 1.0 / 10.95 } else if is_one(unit, "em") { 1.0 } else if is_one(unit, "ex") { 0.4305 } else if is_one(unit, "mu") { 1.0 / 18.0 }
+        else if is_one(unit, "mm") { 0.2598 } else if is_one(unit, "cm") { 2.598 } else if is_one(unit, "in") { 6.6 } else { return .None }
+    v = std.num.min(v * k, 200.0)
+    .Some((if back { 0.0 - v } else { v }, i + 2))
+}
+
+priv fn cells(s: [u8]) -> Vec<Cells> {
+    let out: Vec<Cells> = []
+    let row = Cells { cells: [] }
+    let (i, from): (u64, u64) = (0, 0)
+    let (deep, braces): (u64, u64) = (0, 0)
+    while i < s.len() {
+        if s[i] == '{' { braces += 1 }
+        if s[i] == '}' && braces > 0 { braces -= 1 }
+        if s[i] == '&' && deep == 0 && braces == 0 { row.cells.push(Slice { from, to: i }); i += 1; from = i; continue }
+        if s[i] != '\\' { i += 1; continue }
+        let end = word_at(s, i + 1)
+        if end == i + 1 {
+            let cut = end < s.len() && s[end] == '\\' && deep == 0 && braces == 0
+            if !cut { i += 2; continue }
+            row.cells.push(Slice { from, to: i })
+            i += 2
+            if i < s.len() && s[i] == '*' { i += 1 }
+            let k = i
+            while k < s.len() && s[k] == ' ' { k += 1 }
+            if k < s.len() && s[k] == '[' {
+                if length(s, k + 1) is .Some(l) {
+                    while k < s.len() && s[k] != ']' { k += 1 }
+                    row.below = l.0
+                    i = std.num.min(k + 1, s.len())
+                }
+            }
+            out.push(std.mem.replace(mut row, Cells { cells: [] }))
+            from = i
+            continue
+        }
+        let name = s[i + 1..end]
+        if is_one(name, "hline") && deep == 0 && row.cells.len() == 0 { row.rules += 1; i = end; from = end; continue }
+        if is_one(name, "begin") { deep += 1 }
+        if is_one(name, "end") && deep > 0 { deep -= 1 }
+        i = end
+    }
+    let rest = trim(s, from, s.len())
+    // After the last "\\" there is one more row only in the equations that are numbered by rows; it is asked for there.
+    if rest.to > rest.from || row.cells.len() > 0 || row.rules > 0 || out.len() == 0 { row.cells.push(Slice { from, to: s.len() }); out.push(move row) }
+    out
+}
+
+/// Where the columns of an array stand, one letter to a column, and the lines before each of them and after the last.
+priv struct Columns { sides: Vec<u8>, lines: Vec<u64> }
+
+priv fn columns(s: [u8], mut out: Columns, deep: u64) {
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s[i]
+        i += 1
+        if out.sides.len() > 100 { return }
+        if c == 'l' || c == 'c' || c == 'r' { out.sides.push(c); out.lines.push(0) }
+        if c == '|' { let k = out.lines.len() - 1; out.lines[k] += 1 }
+        if c == 'p' || c == 'm' || c == 'b' { out.sides.push('l'); out.lines.push(0); i = std.num.max(group_end(s, i), i) }
+        if c == '@' || c == '!' || c == '>' || c == '<' { i = std.num.max(group_end(s, i), i) }
+        if c == '*' && deep < 4 {
+            let a = group_end(s, i)
+            let b = group_end(s, a)
+            if a > i && b > a {
+                let n: u64 = 0
+                for d in s[i + 1..a - 1] { if d >= '0' && d <= '9' && n < 100 { n = n * 10 + (d - '0').to_u64() } }
+                for _ in 0..std.num.min(n, 100) { columns(s[a + 1..b - 1], mut out, deep + 1) }
+                i = b
+            }
+        }
+    }
+}
+
+pub fn Formula.none() -> Formula { Formula { width: 0.0, height: 0.0, depth: 0.0, inks: [], bars: [], tags: [] } }
+
+/// Moves a formula so that it stands around the axis, as TeX's \vcenter does.
+pub fn MathFace.centre(m: MathFace, mut f: Formula) {
+    let up = m.font.math.axis_height - (f.height - f.depth) / 2.0
+    for i in mut f.inks { i.y += up }
+    for i in mut f.bars { i.y += up }
+    for t in mut f.tags { t.y += up }
+    f.height += up
+    f.depth -= up
+}
+
+/// Sets an environment of rows and columns; nothing when it is none of them.
+pub fn MathFace.table(m: MathFace, env: [u8], src: [u8], way: Within) -> Option<Formula> fails { BadMath } {
+    let body = src
+    let open = Look { style: "\\displaystyle ", base: 1.516, least: 0.274, gap: 0.3653 }
+    let look = Look {}
+    // What the environment does with its columns.
+    let pairs = is_one(env, "align align* flalign flalign* alignat alignat* aligned alignedat split")
+    let single = is_one(env, "gather gather* gathered")
+    let lines = is_one(env, "multline multline*")
+    let spec = Columns { sides: [], lines: [0] }
+    let edge: f32 = 0.0
+    let between: f32 = APART
+    if pairs || single || lines {
+        look = open.clone()
+        if is_one(env, "alignat alignat* alignedat") {
+            let i: u64 = 0
+            while i < body.len() && is_gap(body[i]) { i += 1 }
+            let to = group_end(body, i)
+            if to > i { body = body[to..body.len()]; between = 0.0 }
+        }
+    }
+    else if is_one(env, "eqnarray eqnarray*") { look = open.clone(); columns(b"rcl", mut spec, 0) }
+    else if is_one(env, "array") {
+        let i: u64 = 0
+        while i < body.len() && is_gap(body[i]) { i += 1 }
+        if i < body.len() && body[i] == '[' { while i < body.len() && body[i] != ']' { i += 1 }; i = std.num.min(i + 1, body.len()) }
+        let to = group_end(body, i)
+        if to == i { fail BadMath { why: "a command lacks its {argument}" } }
+        columns(body[i + 1..to - 1], mut spec, 0)
+        body = body[to..body.len()]
+        edge = APART / 2.0
+    }
+    else if is_one(env, "cases dcases rcases") {
+        look = Look { style: if env[0] == 'd' { "\\displaystyle " } else { "" }, up: 1.2 * STRUT_UP, down: 1.2 * STRUT_DOWN }
+        columns(b"ll", mut spec, 0)
+        between = 1.0
+    }
+    else if is_one(env, "smallmatrix") { look = Look { style: "\\scriptstyle ", up: 0.0, down: 0.0, base: 0.6, least: 0.15, gap: 0.15 }; between = 0.2778 }
+    else if !is_one(env, "matrix pmatrix bmatrix Bmatrix vmatrix Vmatrix") { return .None }
+
+    let rows = cells(body)
+    if is_one(env, "align align* gather gather* alignat alignat* flalign flalign* multline multline*") {
+        // LaTeX gives an empty row to a "\\" at the end of these.
+        let t = trim(body, 0, body.len())
+        if t.to > t.from + 2 && body[t.to - 1] == '\\' && body[t.to - 2] == '\\' { rows.push(Cells { cells: [Slice { from: 0, to: 0 }] }) }
+    }
+    // A line drawn under the last row belongs to it.
+    let foot: u64 = 0
+    if rows.len() > 1 {
+        let k = rows.len() - 1
+        if rows[k].rules > 0 && rows[k].cells.len() == 1 {
+            let t = trim(body, rows[k].cells[0].from, rows[k].cells[0].to)
+            if t.to <= t.from { foot = rows[k].rules; let _ = try rows.pop() }
+        }
+    }
+    let set: Vec<Vec<Formula>> = []
+    let wide: Vec<f32> = []
+    let ups: Vec<f32> = []
+    let downs: Vec<f32> = []
+    let count: u64 = 0
+    for r in rows {
+        let line: Vec<Formula> = []
+        let (up, down) = (look.up, look.down)
+        for c in 0..r.cells.len() {
+            count += 1
+            if count > 4000 { fail BadMath { why: "the formula is too long" } }
+            let t = std.bytes.Bytes.new()
+            t.push_str(look.style)
+            // An empty group before a sign gives it the spaces it has between two letters.
+            if (pairs && c % 2 == 1) || (lines && set.len() > 0) { t.push_str("{}") }
+            t.push_bytes(body[r.cells[c].from..r.cells[c].to])
+            let f = m.set_in(t.view_of(), 1.0, Within { display: look.base > 1.0 || look.style.len() > 13, small: look.up == 0.0, deep: way.deep + 1 })?
+            if c == wide.len() { wide.push(0.0) }
+            wide[c] = std.num.max(wide[c], f.width)
+            up = std.num.max(up, f.height)
+            down = std.num.max(down, f.depth)
+            line.push(f)
+        }
+        ups.push(up)
+        downs.push(down)
+        set.push(move line)
+    }
+
+    // Where each column starts.
+    let total: f32 = 0.0
+    for w in wide { total += w }
+    let groups = (wide.len() + 1) / 2
+    let out = Formula.none()
+    if pairs && way.room > 0.0 && !is_one(env, "aligned alignedat split") && groups > 1 && between > 0.0 {
+        let full = env[0] == 'f'
+        let free = way.room - total - if full { way.tag } else { 0.0 }
+        between = std.num.max(free / (if full { groups - 1 } else { groups + 1 }).to_f32(), APART)
+    }
+    let starts: Vec<f32> = []
+    let x = edge
+    for c in 0..wide.len() {
+        if c > 0 { x += if pairs { if c % 2 == 0 { between } else { 0.0 } } else { between } }
+        if c < spec.lines.len() {
+            for _ in 0..spec.lines[c] { out.bars.push(Bar { x: x - (if c == 0 { edge } else { between / 2.0 }) - RULE / 2.0, y: 0.0, w: RULE, h: 0.0 }) }
+        }
+        starts.push(x)
+        x += wide[c]
+    }
+    x += edge
+    if spec.lines.len() > wide.len() && spec.sides.len() == wide.len() { for _ in 0..spec.lines[wide.len()] { out.bars.push(Bar { x: x - RULE / 2.0, y: 0.0, w: RULE, h: 0.0 }) } }
+    let upright = out.bars.len()
+    out.width = if lines { std.num.max(way.room, x) } else { x }
+
+    let y: f32 = 0.0
+    for r in 0..rows.len() {
+        if r > 0 {
+            let near = downs[r - 1] + ups[r]
+            y -= rows[r - 1].below + if look.base == 0.0 { near } else if look.base - near >= look.least { look.base } else { near + look.gap }
+        }
+        for _ in 0..rows[r].rules {
+            out.bars.push(Bar { x: 0.0, y: y + ups[r] - RULE, w: out.width, h: RULE })
+            ups[r] += RULE
+            y -= RULE
+        }
+        if r == 0 { out.height = ups[0]; y = 0.0 }
+        for c in 0..set[r].len() {
+            let left = wide[c] - set[r][c].width
+            let side: u8 = if pairs { if c % 2 == 0 { 'r' } else { 'l' } } else if c < spec.sides.len() { spec.sides[c] } else { 'c' }
+            let at = starts[c] + if side == 'r' { left } else if side == 'c' { left / 2.0 } else { 0.0 }
+            if lines && way.room > 0.0 {
+                // The first line of a long equation stands left, the last one right, by its number.
+                let free = way.room - set[r][c].width
+                at = if r == 0 { APART } else if r + 1 == rows.len() { free - APART - way.tag } else { free / 2.0 }
+            }
+            out.lay(set[r][c], at, y, 1.0)
+        }
+    }
+    out.depth = downs[rows.len() - 1] - y
+    for _ in 0..foot { out.depth += RULE; out.bars.push(Bar { x: 0.0, y: 0.0 - out.depth, w: out.width, h: RULE }) }
+    for k in 0..upright { out.bars[k].y = 0.0 - out.depth; out.bars[k].h = out.height + out.depth }
+    m.centre(mut out)
+    out.first = ups[0]
+    out.foot = downs[rows.len() - 1]
+    .Some(out)
+}
+
+/// Whether a display is rows set one by one, before which LaTeX always leaves the long skip.
+pub fn in_rows(s: [u8]) -> bool {
+    let t = trim(s, 0, s.len())
+    if !starts(s, t.from, b"\\begin{") { return false }
+    let to = group_end(s, t.from + 6)
+    to > t.from && is_one(s[t.from + 7..to - 1], "align align* gather gather* alignat alignat* flalign flalign* multline multline* eqnarray eqnarray*")
+}
+
+/// What an equation environment holds; the formula itself when it is in none.
+pub fn bare_equation(s: [u8]) -> Slice {
+    let t = trim(s, 0, s.len())
+    if !starts(s, t.from, b"\\begin{equation") { return t }
+    let to = group_end(s, t.from + 6)
+    if to == t.from + 6 { return t }
+    if environment(s, to) is .Some(e) { return trim(s, to, e.0) }
+    t
+}

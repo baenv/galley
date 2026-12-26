@@ -18,6 +18,9 @@ const LEADING: f32 = 13.6
 pub struct Root { first: u32 = NOWHERE, shift: u32 = 0, pos: u32 = NOWHERE }
 
 /// Space that gives.
+/// \maxdepth.
+const DEEPEST: f32 = 5.5
+
 @derive(Copy)
 priv struct Skip { w: f32, stretch: f32 = 0.0, shrink: f32 = 0.0 }
 
@@ -321,16 +324,17 @@ priv fn Book.display(mut b: Book, f: Fonts, n: Note, mut p: Place, at: u64, star
     if piece.said > 0 { let w = n.said[(piece.said - 1).to_u64()]; key = mixed_bytes(mixed_bytes(key, w.text.view_of()), w.marked.view_of()) }
     let (id, fresh) = b.slab(key)
     if fresh {
-        let made: Option<Formula> = try { Option.Some(if piece.said > 0 { f.math.set(n.said[(piece.said - 1).to_u64()].text.view_of(), EM, true)? } else { f.math.set(s, EM, true)? }) } catch { BadMath { why } => { b.problems.push(Problem { from: piece.src.to_u64(), to: piece.src.to_u64() + s.len() + 4, text: why }); Option<Formula>.None } }
+        let below = false
+        let tags = if piece.said > 0 { f.math.numbers(n.said[(piece.said - 1).to_u64()].marked.view_of(), EM) } else { [] }
+        let wide: f32 = 0.0
+        for t in tags { wide = std.num.max(wide, t.width) }
+        let made: Option<Formula> = try { Option.Some(f.math.show(if piece.said > 0 { n.said[(piece.said - 1).to_u64()].text.view_of() } else { s }, EM, p.width, wide, mut below)?) } catch { BadMath { why } => { b.problems.push(Problem { from: piece.src.to_u64(), to: piece.src.to_u64() + s.len() + 4, text: why }); Option<Formula>.None } }
         let slab = Slab.new()
         if made is .Some(m) {
-            let tags = if piece.said > 0 { f.math.numbers(n.said[(piece.said - 1).to_u64()].marked.view_of(), EM) } else { [] }
-            let wide: f32 = 0.0
-            for t in tags { wide = std.num.max(wide, t.width) }
-            // TeX moves a formula aside for its number when they come close, and puts the number below when both have no room.
-            let below = tags.len() == 1 && m.width + wide + EM > p.width
             let x = (p.width - m.width) / 2.0
+            // TeX moves a formula aside for its number when they come close.
             if wide > 0.0 && !below && x < 2.0 * wide { x = std.num.max((p.width - m.width - wide) / 2.0, 0.0) }
+            if m.width >= p.width - 0.01 && m.width <= p.width + 0.01 { x = 0.0 }
             for i in m.inks { slab.inks.push(Ink { x: i.x + x, piece: 1, ..i }) }
             for i in m.bars { slab.bars.push(Bar { x: i.x + x, ..i }) }
             let (height, depth) = (m.height, m.depth)
@@ -343,6 +347,15 @@ priv fn Book.display(mut b: Book, f: Fonts, n: Note, mut p: Place, at: u64, star
             }
             slab.lines.push(Line { height, depth, ink_count: slab.inks.len().to_u32(), bar_count: slab.bars.len().to_u32() })
             slab.last = x
+            let shown: [u8] = if piece.said > 0 { n.said[(piece.said - 1).to_u64()].text.view_of() } else { s }
+            if in_rows(shown) {
+                slab.last = 0.0 - 1.0e6
+                slab.first = m.first
+                slab.foot = m.foot
+                let t = trim(shown, 0, shown.len())
+                if starts(shown, t.from, b"\\begin{multline") { slab.jot = 3.0 }
+            }
+            else if starts(shown, bare_equation(shown).from, b"\\begin{split}") { slab.last = 0.0 }
         }
         else {
             let r = Row.new()
@@ -369,10 +382,14 @@ priv fn Book.display(mut b: Book, f: Fonts, n: Note, mut p: Place, at: u64, star
     let short = p.last_width + 2.0 * EM <= x
     b.penalty(10_000)
     b.space(if short { Skip { w: 0.0, stretch: 3.0 } } else { Skip { w: 11.0, stretch: 3.0, shrink: 6.0 } })
+    // TeX counts the distance to the first of many rows, and not to the top of them all.
+    let (first, jot) = (b.slabs[id.to_u64()].first, b.slabs[id.to_u64()].jot)
+    if first > 0.0 && p.before > -999.0 && p.before + b.slabs[id.to_u64()].lines[0].height > LEADING { b.space(Skip { w: jot + std.num.max(LEADING - p.before - first - 1.0, 0.0) }) }
     for i in 0..b.slabs[id.to_u64()].lines.len() {
         let l = b.slabs[id.to_u64()].lines[i]
         b.line(mut p, id, i, p.left, std.num.max(l.height, 1.0), l.depth, LEADING, 0, Root { first: at.to_u32() })
     }
+    if first > 0.0 { p.before = b.slabs[id.to_u64()].foot }
     b.penalty(0)
     b.space(if short { Skip { w: 6.5, stretch: 3.5, shrink: 3.0 } } else { Skip { w: 11.0, stretch: 3.0, shrink: 6.0 } })
     // A display right after this one finds no text before it, and stands close.
@@ -718,6 +735,7 @@ pub fn Book.set(mut b: Book, f: Fonts, n: Note) {
                 p.after_head = true
             }
             .Para => {
+                if n.only_defines(k) { i += 1; continue }
                 let opens = p.label.is_some()
                 b.text(f, n, mut p, k, Manner { club: if p.after_head { 10_000 } else { 150 } })
                 if opens { p.label = .None }
@@ -912,7 +930,7 @@ priv fn Book.paginate(mut b: Book, f: Fonts, notes: [Vec<V>]) {
                 .Penalty => { legal = v.penalty < 10_000; penalty = v.penalty }
             }
             if legal {
-                let short = HEIGHT - feet - total
+                let short = HEIGHT - feet - total - std.num.max(depth - DEEPEST, 0.0)
                 let bad = if short >= 0.0 { badness(sp(short), sp(stretch)) } else if 0.0 - short > shrink + 0.01 { AWFUL } else { badness(sp(0.0 - short), sp(shrink)) }
                 let cost = if bad == AWFUL { AWFUL } else if penalty <= 0 - 10_000 { penalty } else if bad < 10_000 { bad + penalty } else { 100_000 }
                 if cost <= best_cost && cost != AWFUL { best = i; best_cost = cost }
@@ -958,11 +976,11 @@ priv fn Book.page(mut b: Book, f: Fonts, from: u64, to: u64, notes: [Vec<V>], he
     let page = Page { lines: [], stamp: 0xCBF2_9CE4_8422_2325 }
     let y = TOP + b.lead(from)
     let called: Vec<u64> = []
-    // What stands below the last baseline does not count, as in TeX.
+    // What stands below the last baseline counts only from \maxdepth on, as in TeX.
     let (shrink, natural, last): (f32, f32, f32) = (0.0, y - TOP, 0.0)
     for i in from..to {
         let v = b.column[i]
-        if v.kind is .Line { natural += v.height; last = natural; natural += v.depth }
+        if v.kind is .Line { natural += v.height; last = natural + std.num.max(v.depth - DEEPEST, 0.0); natural += v.depth }
         if v.kind is .Space { natural += v.skip.w; shrink += v.skip.shrink }
         if !(v.kind is .Line) { continue }
         let s = v.slab.to_u64()

@@ -97,6 +97,8 @@ pub struct Note {
     pieces: Vec<Piece>
     links: Vec<Link>
     said: Vec<Said>
+    /// The commands the writer made.
+    macros: Vec<Macro>
     aligns: Vec<md.Align>
     title: str, author: str, date: str
     /// Whether headings carry numbers. A note that numbers its own headings keeps its own.
@@ -514,7 +516,7 @@ pub fn Note.read(s: [u8], names: Names, me: u32) -> Note { Note.read_at(s, names
 /// Reads a note with a caret in it. What the caret is in or by is shown as source, so that it can be changed.
 pub fn Note.read_at(s: [u8], names: Names, me: u32, caret: u64) -> Note {
     let m = mask(s)
-    let n = Note { text: std.bytes.Bytes.with_capacity(s.len() + 64), blocks: [], pieces: [], links: [], said: [], aligns: [], title: slice_str(s, m.title), author: slice_str(s, m.author), date: slice_str(s, m.date), numbered: true, runs: [] }
+    let n = Note { text: std.bytes.Bytes.with_capacity(s.len() + 64), blocks: [], pieces: [], links: [], said: [], macros: [], aligns: [], title: slice_str(s, m.title), author: slice_str(s, m.author), date: slice_str(s, m.date), numbered: true, runs: [] }
     let r = Reading { feet: [], groups: [], open: [], caret }
     n.blocks_of(m.text.view_of(), 0, mut r, s, m, names)
     let done: u64 = 0
@@ -540,7 +542,7 @@ pub fn Note.read_at(s: [u8], names: Names, me: u32, caret: u64) -> Note {
     }
     n.head()
     n.point(names, me)
-    n.number()
+    n.number(s, m)
     n.gaps(s, m, caret)
     if caret != NONE { n.hold(s, m, std.num.min(caret, s.len())) }
     n
