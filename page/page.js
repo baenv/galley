@@ -1,4 +1,5 @@
 import { open, format, Paper } from './desk.js'
+import { read as reading } from './scenes.js'
 
 const $ = id => document.getElementById(id)
 const pack = JSON.parse($('pack').textContent)
@@ -7,10 +8,10 @@ const utf8 = new TextEncoder(), text = new TextDecoder()
 
 const KEPT = 'formatted. every word is as it was typed.'
 const PLACES = [
-  { name: 'rough lecture', id: 4, note: 'lecture', says: 'typed in a hurry, without a mark but one formula.', do: 'drag the red line. press format. or click the page and type.', format: true },
-  { name: 'formulas', id: 2, note: 'heat', says: 'a formula stands between dollar signs, and is set when the caret leaves it.', do: 'click into one to see its source.' },
-  { name: 'lists, tables, code', id: 3, note: 'fourier', says: 'plain Markdown. a page ends where paper ends.', do: 'click a red or underlined title to go there.' },
-  { name: 'your own', id: 5, note: '', says: 'an empty page.', do: 'type a few plain lines, then press format.' },
+  { name: 'rough lecture', id: 4, note: 'lecture', do: 'drag the red line. press format. or click the page and type.', format: true },
+  { name: 'formulas', id: 2, note: 'heat', do: 'click into one to see its source.' },
+  { name: 'lists, tables, code', id: 3, note: 'fourier', do: 'click a red or underlined title to go there.' },
+  { name: 'your own', id: 5, note: '', do: 'type a few plain lines, then press format.' },
 ]
 
 try { await start() } catch (e) { $('verdict').textContent = `this browser could not run the engine: ${e.message}`; throw e }
@@ -86,7 +87,7 @@ async function start() {
     place = p
     whole = notes[p.note] ?? ''
     for (const b of $('places').children) b.setAttribute('aria-selected', b.textContent == p.name)
-    $('prompt').innerHTML = `${p.says} <span class="do">${p.do}</span>`
+    $('prompt').innerHTML = `<span class="do">${p.do}</span>`
     line.disabled = $('again').disabled = !whole
     awake = false; spent = []
     keys.blur()
@@ -153,12 +154,7 @@ async function start() {
   // How it reads the first lines of the lecture.
   const names = { title: 'title', heading: 'heading', subheading: 'heading', bullet: 'list item', number: 'numbered', code: 'code', paragraph: 'text', more: 'goes on', quote: 'quote' }
   const lines = notes.lecture.split('\n').filter(l => l.trim()), read = desk.guess(notes.lecture)
-  $('rows').append(...[0, 1, 2, 3, 4, 5, 6, 13, 18, 19, 20].map(i => {
-    const p = document.createElement('p')
-    p.className = 'row'
-    for (const [c, t] of [['', lines[i]], ['kind', names[read[i].kind] ?? read[i].kind], ['track', ''], ['n', `${read[i].sure}%`]]) { const s = document.createElement('span'); s.className = c; s.textContent = t; if (c == 'track') s.style.setProperty('--w', `${read[i].sure}%`); p.append(s) }
-    return p
-  }))
+  reading([0, 1, 2, 3, 4, 5, 6, 13, 18, 19, 20].map(i => ({ words: lines[i], kind: names[read[i].kind] ?? read[i].kind, sure: read[i].sure })))
 
   go(PLACES[0])
 }

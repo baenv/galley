@@ -17,7 +17,7 @@ const all = {
   notes: { lecture: note('samples/lecture.md').trimEnd(), welcome: note('app/first/Welcome to Galley.md'), heat: note('app/first/The Heat Equation.md').trimEnd(), fourier: note('app/first/The Fourier Series.md').trimEnd() },
 }
 const bare = s => s.replace(/(from |import )'\.\/([\w-]+)\.js'/g, "$1'$2'")
-const modules = { desk: note('page/desk.js'), page: bare(note('page/page.js')) }
+const modules = Object.fromEntries(['desk', 'blood', 'scenes', 'page'].map(f => [f, bare(note(`page/${f}.js`))]))
 const map = JSON.stringify({ imports: Object.fromEntries(Object.entries(modules).map(([k, v]) => [k, data('text/javascript', v)])) })
 writeFileSync(path.join(out, 'index.html'), bare(note('page/index.html'))
   .replace(/url\(fonts\/([\w-]+\.ttf)\)/g, (_, f) => `url(${data('font/ttf', read('fonts/' + f))})`)
