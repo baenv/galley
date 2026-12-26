@@ -12,6 +12,8 @@ What each one solves for the writer, whether Galley uses it, and why.
 | OpenType MATH table | Formulas with TeX's spacing | yes | `math.tex`, with Latin Modern Math |
 | Numbers worked out when the note is read | Equations numbered as LaTeX does, and `\eqref` that follows them | yes | `engine/equation.blood`. The number is part of what a set line is known by, so an equation put in above sets only the lines whose numbers change |
 | Boxes hidden in a run of text | Accents, braces, long arrows and frames that `math.tex` lacks | yes | `engine/construct.blood`. The box's size is written in the text, and the package stays as it came |
+| Tables set with amsmath's own measures | `align`, `gather`, `multline`, arrays and matrices whose rows stand where LaTeX puts them | yes | `engine/grid.blood`. `tools/eqtest.sh` compares the places with real LaTeX and allows 1 pt |
+| Definitions collected before the formulas are set | `\newcommand` holds in the whole note, wherever it stands | yes | `engine/macro.blood`. Replaced on the page, written into the preamble of the .tex. A command that calls itself stops at 60,000 characters |
 | A cache of set lines | A key shows at once in a long note | yes | `engine/page.blood` sets again only the block that changed. In the whole app a key takes 1.1 ms in 31 pages, 4.4 in 134, 15 in 434 (median, `tools/speed.sh`) |
 | Running LaTeX in the background | True LaTeX | no | It takes seconds, needs an installation, and cannot follow the caret |
 

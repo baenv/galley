@@ -1,0 +1,164 @@
+/// Commands a writer makes with \newcommand. They hold in the whole note, wherever they stand in it.
+namespace galley
+
+pub struct Macro { name: str, args: u64, first: Option<str>, body: str }
+
+priv fn past(s: [u8], at: u64) -> u64 { let i = at; while i < s.len() && is_gap(s[i]) { i += 1 }; i }
+
+/// The name of a command at `at`, bare or in braces, and where the source goes on.
+priv fn command_at(s: [u8], at: u64) -> Option<(str, u64)> {
+    let i = past(s, at)
+    let braced = i < s.len() && s[i] == '{'
+    if braced { i = past(s, i + 1) }
+    if i >= s.len() || s[i] != '\\' { return .None }
+    let end = word_at(s, i + 1)
+    if end == i + 1 { return .None }
+    let name = told(s[i + 1..end])
+    if !braced { return .Some((name, end)) }
+    let close = past(s, end)
+    if close >= s.len() || s[close] != '}' { return .None }
+    .Some((name, close + 1))
+}
+
+/// What is in the square brackets at `at`, if there are any.
+priv fn option(s: [u8], at: u64) -> Option<(str, u64)> {
+    let i = past(s, at)
+    if i >= s.len() || s[i] != '[' { return .None }
+    let end = i
+    while end < s.len() && s[end] != ']' { end = std.num.max(group_end(s, end), end + 1) }
+    if end >= s.len() { return .None }
+    .Some((told(s[i + 1..end]), end + 1))
+}
+
+/// A definition that starts at `at`, whose command ends at `end`; and where the source goes on.
+priv fn definition(s: [u8], at: u64, end: u64) -> Option<(Macro, u64)> {
+    let what = s[at + 1..end]
+    let sign = is_one(what, "DeclareMathOperator")
+    let plain = is_one(what, "def")
+    if !sign && !plain && !is_one(what, "newcommand renewcommand providecommand") { return .None }
+    let star = end < s.len() && s[end] == '*'
+    let .Some(n) = command_at(s, if star { end + 1 } else { end }) else { return .None }
+    let i = n.1
+    let d = Macro { name: n.0.clone(), args: 0, first: .None, body: "" }
+    if plain { while i + 1 < s.len() && s[i] == '#' { d.args += 1; i += 2 } }
+    else if !sign {
+        if option(s, i) is .Some(k) {
+            for c in std.bytes.of_str(k.0) { if c >= '0' && c <= '9' { d.args = (c - '0').to_u64() } }
+            i = k.1
+            if option(s, i) is .Some(v) { d.first = .Some(v.0.clone()); i = v.1 }
+        }
+    }
+    i = past(s, i)
+    let to = group_end(s, i)
+    if to == i { return .None }
+    let body = told(s[i + 1..to - 1])
+    d.body = if sign { if star { "\\operatorname*{$body}" } else { "\\operatorname{$body}" } } else { body }
+    .Some((d, to))
+}
+
+/// The formula without the definitions in it, which are added to `list`; nothing when it has none.
+priv fn defined(s: [u8], mut list: Vec<Macro>) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.new()
+    let some = false
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] != '\\' { out.push_byte(s[i]); i += 1; continue }
+        let end = std.num.min(std.num.max(word_at(s, i + 1), i + 2), s.len())
+        if definition(s, i, end) is .Some(d) {
+            let at = list.len()
+            for k in 0..list.len() { if list[k].name == d.0.name { at = k } }
+            let new = Macro { name: d.0.name.clone(), args: d.0.args, first: d.0.first.clone(), body: d.0.body.clone() }
+            if at < list.len() { list[at] = new } else { list.push(new) }
+            some = true
+            i = d.1
+            continue
+        }
+        out.push_bytes(s[i..end])
+        i = end
+    }
+    if some { .Some(out) } else { .None }
+}
+
+/// Whether a paragraph has nothing but definitions, and so leaves nothing on the page.
+pub fn Note.only_defines(n: Note, k: Block) -> bool {
+    let some = false
+    for i in k.first..k.first + k.count {
+        let p = n.pieces[i]
+        if p.op is .Math | .Display {
+            if p.said == 0 { return false }
+            let t = n.said[(p.said - 1).to_u64()].text.view_of()
+            if !is_blank(t, 0, t.len()) { return false }
+            some = true
+        }
+        else if !(p.op is .Text) || !is_blank(n.text.view_of(), p.from, p.to) { return false }
+    }
+    some
+}
+
+/// Writes `s` after what is there, so that a letter does not become part of the command before it.
+priv fn join(mut out: std.bytes.Bytes, s: [u8]) {
+    if s.len() == 0 { return }
+    if word_at(s, 0) > 0 {
+        let v = out.view_of()
+        let k = v.len()
+        while k > 0 && word_at(v, k - 1) > k - 1 { k -= 1 }
+        let slashes: u64 = 0
+        while k > slashes && v[k - slashes - 1] == '\\' { slashes += 1 }
+        if k < v.len() && slashes % 2 == 1 { out.push_byte(' ') }
+    }
+    out.push_bytes(s)
+}
+
+/// The longest a formula may become. A command that calls itself stops there, and is then not known.
+const LONGEST: u64 = 60_000
+
+/// Writes the formula with the writer's commands replaced by what they stand for; answers whether there were any.
+priv fn expanded(mut out: std.bytes.Bytes, s: [u8], list: [Macro], deep: u64) -> bool {
+    let some = false
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] != '\\' { out.push_byte(s[i]); i += 1; continue }
+        let end = std.num.min(std.num.max(word_at(s, i + 1), i + 2), s.len())
+        let hit = list.len()
+        if deep < 16 && out.len() < LONGEST { for k in 0..list.len() { if is_one(s[i + 1..end], list[k].name) { hit = k } } }
+        if hit == list.len() { out.push_bytes(s[i..end]); i = end; continue }
+        let given: Vec<str> = []
+        let next = end
+        if list[hit].first is .Some(v) {
+            if option(s, next) is .Some(o) { given.push(o.0.clone()); next = o.1 } else { given.push(v.clone()) }
+        }
+        let whole = true
+        while given.len() < list[hit].args {
+            match try argument(s, next) { .Ok(a) => { given.push(told(s[a.0..a.1])); next = a.2 }, .Err(_) => { whole = false; break } }
+        }
+        if !whole { out.push_bytes(s[i..end]); i = end; continue }
+        let t = std.bytes.Bytes.new()
+        let b = std.bytes.of_str(list[hit].body)
+        let k: u64 = 0
+        while k < b.len() {
+            if b[k] == '#' && k + 1 < b.len() && b[k + 1] >= '1' && b[k + 1] <= '9' {
+                let g = (b[k + 1] - '1').to_u64()
+                // "\mathbf#1" with x is "\mathbf x".
+                if g < given.len() { join(mut t, std.bytes.of_str(given[g])) }
+                k += 2
+                continue
+            }
+            // A letter of the body after an argument that ends in a command.
+            if k > 1 && b[k - 2] == '#' { join(mut t, b[k..k + 1]) } else { t.push_byte(b[k]) }
+            k += 1
+        }
+        let inner = std.bytes.Bytes.new()
+        let _ = expanded(mut inner, t.view_of(), list, deep + 1)
+        join(mut out, inner.view_of())
+        some = true
+        i = next
+    }
+    some
+}
+
+/// The definitions as LaTeX's preamble has them. A name LaTeX has already is given its new meaning.
+pub fn Macro.latex(d: Macro) -> str {
+    let args = if d.args > 0 { "[${d.args}]" } else { "" }
+    let first = if d.first is .Some(v) { "[$v]" } else { "" }
+    "\\providecommand{\\${d.name}}{}\\renewcommand{\\${d.name}}$args$first{${d.body}}\n"
+}

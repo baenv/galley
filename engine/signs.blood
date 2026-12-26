@@ -1,0 +1,65 @@
+/// Signs of LaTeX and amssymb that math.tex has no name for.
+namespace galley
+
+/// How a sign stands: as a letter, between two things it joins, or between two it relates.
+const LETTER: u8 = 0
+const JOINS: u8 = 1
+const RELATES: u8 = 2
+/// Relates, with twice the space.
+const FOLLOWS: u8 = 3
+
+const NAMES: [(str, u32, u8); 88] = [
+    ("implies", 0x27F9, 3), ("impliedby", 0x27F8, 3), ("iff", 0x27FA, 3)
+    ("longrightarrow", 0x27F6, 2), ("longleftarrow", 0x27F5, 2), ("longleftrightarrow", 0x27F7, 2), ("longmapsto", 0x27FC, 2)
+    ("Longrightarrow", 0x27F9, 2), ("Longleftarrow", 0x27F8, 2), ("Longleftrightarrow", 0x27FA, 2)
+    ("rightharpoonup", 0x21C0, 2), ("rightharpoondown", 0x21C1, 2), ("leftharpoonup", 0x21BC, 2), ("leftharpoondown", 0x21BD, 2), ("rightleftharpoons", 0x21CC, 2)
+    ("nearrow", 0x2197, 2), ("searrow", 0x2198, 2), ("swarrow", 0x2199, 2), ("nwarrow", 0x2196, 2), ("Uparrow", 0x21D1, 2), ("Downarrow", 0x21D3, 2), ("updownarrow", 0x2195, 2)
+    ("twoheadrightarrow", 0x21A0, 2), ("rightsquigarrow", 0x21DD, 2), ("nrightarrow", 0x219B, 2), ("nleftarrow", 0x219A, 2)
+    ("nmid", 0x2224, 2), ("nparallel", 0x2226, 2), ("lesssim", 0x2272, 2), ("gtrsim", 0x2273, 2), ("lessgtr", 0x2276, 2), ("leqslant", 0x2A7D, 2), ("geqslant", 0x2A7E, 2)
+    ("nless", 0x226E, 2), ("ngtr", 0x226F, 2), ("nleq", 0x2270, 2), ("ngeq", 0x2271, 2), ("nsim", 0x2241, 2), ("ncong", 0x2247, 2)
+    ("subsetneq", 0x228A, 2), ("supsetneq", 0x228B, 2), ("nsubseteq", 0x2288, 2), ("nsupseteq", 0x2289, 2), ("sqsubseteq", 0x2291, 2), ("sqsupseteq", 0x2292, 2)
+    ("preccurlyeq", 0x227C, 2), ("succcurlyeq", 0x227D, 2), ("trianglelefteq", 0x22B4, 2), ("trianglerighteq", 0x22B5, 2), ("vartriangleleft", 0x22B2, 2), ("vartriangleright", 0x22B3, 2)
+    ("therefore", 0x2234, 2), ("because", 0x2235, 2), ("coloneqq", 0x2254, 2), ("triangleq", 0x225C, 2), ("approxeq", 0x224A, 2)
+    ("vDash", 0x22A8, 2), ("Vdash", 0x22A9, 2), ("dashv", 0x22A3, 2), ("bowtie", 0x22C8, 2), ("smile", 0x2323, 2), ("frown", 0x2322, 2)
+    ("rtimes", 0x22CA, 1), ("ltimes", 0x22C9, 1), ("uplus", 0x228E, 1), ("sqcap", 0x2293, 1), ("sqcup", 0x2294, 1), ("oslash", 0x2298, 1), ("boxplus", 0x229E, 1), ("boxtimes", 0x22A0, 1), ("boxdot", 0x22A1, 1), ("barwedge", 0x22BC, 1)
+    ("degree", 0xB0, 0), ("hslash", 0x210F, 0), ("beth", 0x2136, 0), ("mho", 0x2127, 0), ("complement", 0x2201, 0), ("measuredangle", 0x2221, 0), ("sphericalangle", 0x2222, 0)
+    ("clubsuit", 0x2663, 0), ("diamondsuit", 0x2662, 0), ("heartsuit", 0x2661, 0), ("spadesuit", 0x2660, 0), ("lozenge", 0x25CA, 0), ("Box", 0x25A1, 0)
+    ("triangledown", 0x25BD, 0), ("checkmark", 0x2713, 0), ("eth", 0xF0, 0)
+]
+
+priv fn sign_of(name: [u8]) -> Option<(u32, u8)> {
+    for k in NAMES { if is_one(name, k.0) { return .Some((k.1, k.2)) } }
+    .None
+}
+
+/// The black-letter form of a letter. Five of them stand elsewhere in Unicode.
+priv fn fraktur(b: u8) -> u32 {
+    match b {
+        'C' => 0x212D, 'H' => 0x210C, 'I' => 0x2111, 'R' => 0x211C, 'Z' => 0x2128
+        _ => if b >= 'A' && b <= 'Z' { 0x1D504 + (b - 'A').to_u32() } else if b >= 'a' && b <= 'z' { 0x1D51E + (b - 'a').to_u32() } else { b.to_u32() }
+    }
+}
+
+/// Writes a formula with its letters bold and as slanted as they were.
+priv fn thicken(mut out: std.bytes.Bytes, s: [u8]) {
+    let i: u64 = 0
+    while i < s.len() {
+        let b = s[i]
+        if b == '\\' {
+            let end = std.num.min(std.num.max(word_at(s, i + 1), i + 2), s.len())
+            let cp: u32 = 0
+            if math.tex.lookup_symbol(s[i + 1..end]) is .Some(k) { cp = slanted(k.codepoint) }
+            if cp >= 0x1D6FC && cp <= 0x1D71B { push_char(mut out, cp + 0x3A) }
+            else if cp >= 0x391 && cp <= 0x3A9 { push_char(mut out, 0x1D6A8 + (cp - 0x391)) }
+            else if cp == 0x2207 { push_char(mut out, 0x1D6C1) }
+            else { out.push_bytes(s[i..end]) }
+            i = end
+            continue
+        }
+        if b >= 'A' && b <= 'Z' { push_char(mut out, 0x1D468 + (b - 'A').to_u32()) }
+        else if b >= 'a' && b <= 'z' { push_char(mut out, 0x1D482 + (b - 'a').to_u32()) }
+        else if b >= '0' && b <= '9' { push_char(mut out, 0x1D7CE + (b - '0').to_u32()) }
+        else { out.push_byte(b) }
+        i += 1
+    }
+}

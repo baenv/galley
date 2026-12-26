@@ -84,8 +84,14 @@ priv fn tex_address(mut out: std.bytes.Bytes, s: [u8]) {
 }
 
 /// A formula between its signs, without the empty lines LaTeX refuses there.
-priv fn tex_math(mut out: std.bytes.Bytes, s: [u8], display: bool) {
+priv fn tex_math(mut out: std.bytes.Bytes, src: [u8], display: bool) {
+    // Definitions go to the preamble, so that they hold in all formulas as they do on the page.
+    let none: Vec<Macro> = []
+    let bare = std.bytes.Bytes.new()
+    if defined(src, mut none) is .Some(b) { bare = b } else { bare.push_bytes(src) }
+    let s = bare.view_of()
     let t = trim(s, 0, s.len())
+    if t.to <= t.from { return }
     let own = false
     if display && starts(s, t.from, b"\\begin{") {
         let end = t.from + 7
@@ -185,21 +191,21 @@ priv fn Writer.late_feet(mut w: Writer, f: Fonts, n: Note) {
 }
 
 /// Commands of formulas that need a package of their own.
-const PACKAGES: [(str, str); 5] = [("mathscr", "mathrsfs"), ("bm", "bm"), ("cancel bcancel xcancel", "cancel"), ("color textcolor", "xcolor"), ("ce", "mhchem")]
+const PACKAGES: [(str, str); 7] = [("mathscr", "mathrsfs"), ("bm", "bm"), ("cancel bcancel xcancel", "cancel"), ("color textcolor", "xcolor"), ("coloneqq dcases", "mathtools"), ("degree", "gensymb"), ("ce", "mhchem")]
 
 priv fn Writer.packages(mut w: Writer, n: Note) {
-    let told: [bool; 5] = [false; 5]
+    let told: [bool; 7] = [false; 7]
     let text = n.text.view_of()
     for p in n.pieces {
         if !(p.op is .Math | .Display) { continue }
         for i in p.from..p.to {
             if text[i] != '\\' { continue }
             let end = std.num.min(word_at(text, i + 1), p.to)
-            for k in 0..5 { if is_one(text[i + 1..end], PACKAGES[k].0) { told[k] = true } }
+            for k in 0..7 { if is_one(text[i + 1..end], PACKAGES[k].0) || (end < p.to && text[end] == '{' && k == 4 && starts(text, end, b"{dcases}")) { told[k] = true } }
         }
     }
-    for k in 0..5 {
-        if told[k] { w.out.push_str(if k == 4 { "\\usepackage[version=4]{" } else { "\\usepackage{" }); w.out.push_str(PACKAGES[k].1); w.out.push_str("}\n") }
+    for k in 0..7 {
+        if told[k] { w.out.push_str(if k == 6 { "\\usepackage[version=4]{" } else { "\\usepackage{" }); w.out.push_str(PACKAGES[k].1); w.out.push_str("}\n") }
     }
 }
 
@@ -233,6 +239,8 @@ pub fn Note.latex(n: Note, f: Fonts) -> str {
         tex_text(mut w.out, std.bytes.of_str(n.date), false, false, true)
         w.out.push_str("}\n")
     }
+    if n.macros.len() > 0 { w.out.push_str("% The commands this note makes.\n") }
+    for d in n.macros { w.out.push_str(d.latex()) }
     w.out.push_str("\\begin{document}\n")
     if full { w.out.push_str("\\maketitle\n\n") }
     else if n.title.len() > 0 {

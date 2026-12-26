@@ -115,33 +115,43 @@ priv fn referred(s: [u8], labels: Map<str, str>) -> Option<std.bytes.Bytes> {
     if some { .Some(out) } else { .None }
 }
 
-/// Numbers the equations in the order they stand in, then fills in the references, which may come first.
-pub fn Note.number(mut n: Note) {
+/// Reads the writer's own commands, numbers the equations in the order they stand in, then fills in the
+/// references, which may come first.
+pub fn Note.number(mut n: Note, s: [u8], m: Masked) {
+    // Taken from the source: a definition holds while the caret is in it, too.
+    for f in m.finds { if f.kind is .Math | .Display { let _ = defined(s[f.a..f.b], mut n.macros) } }
     let e = Numbering { count: 0, labels: Map.new(), names: [] }
-    let any = false
-    for k in 0..n.pieces.len() {
-        let p = n.pieces[k]
-        if p.op is .Math { any = true }
-        if !(p.op is .Display) { continue }
-        any = true
-        let marked = e.read(n.text.view_of()[p.from..p.to])
-        if marked.len() == 0 { continue }
-        let text = std.bytes.Bytes.new()
-        text.push_bytes(n.text.view_of()[p.from..p.to])
-        n.said.push(Said { text, marked })
-        n.pieces[k].said = n.said.len().to_u32()
-    }
-    if !any || e.labels.len() == 0 { return }
     for k in 0..n.pieces.len() {
         let p = n.pieces[k]
         if !(p.op is .Math | .Display) { continue }
-        if referred(n.text.view_of()[p.from..p.to], e.labels) is .Some(t) {
-            if p.said > 0 {
-                let i = (p.said - 1).to_u64()
+        let text = std.bytes.Bytes.new()
+        text.push_bytes(n.text.view_of()[p.from..p.to])
+        let changed = false
+        if n.macros.len() > 0 {
+            let none: Vec<Macro> = []
+            if defined(text.view_of(), mut none) is .Some(t) { text = t; changed = true }
+            let t = std.bytes.Bytes.new()
+            if expanded(mut t, text.view_of(), n.macros, 0) { text = t; changed = true }
+        }
+        let marked = if p.op is .Display { e.read(text.view_of()) } else { std.bytes.Bytes.new() }
+        if !changed && marked.len() == 0 { continue }
+        n.said.push(Said { text, marked })
+        n.pieces[k].said = n.said.len().to_u32()
+    }
+    if e.labels.len() == 0 { return }
+    for k in 0..n.pieces.len() {
+        let p = n.pieces[k]
+        if !(p.op is .Math | .Display) { continue }
+        if p.said > 0 {
+            let i = (p.said - 1).to_u64()
+            if referred(n.said[i].text.view_of(), e.labels) is .Some(t) {
                 if referred(n.said[i].marked.view_of(), e.labels) is .Some(v) { n.said[i].marked = v }
                 n.said[i].text = t
             }
-            else { n.said.push(Said { text: t, marked: std.bytes.Bytes.new() }); n.pieces[k].said = n.said.len().to_u32() }
+        }
+        else if referred(n.text.view_of()[p.from..p.to], e.labels) is .Some(t) {
+            n.said.push(Said { text: t, marked: std.bytes.Bytes.new() })
+            n.pieces[k].said = n.said.len().to_u32()
         }
     }
 }
