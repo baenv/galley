@@ -306,6 +306,18 @@ let lines = rows(app.chat)
 check(each.choices[0].wide && lines.count >= folded + ways.count - near && lines.contains(last), "the rest of the notes can be seen one by one", (folded, lines.count, ways.count, near))
 each.choices[0].picked = [0, ways.count - 1]
 app.chat.show(each)
+// The box keeps its place at the foot of the window, whatever opens over it.
+let framed = app.window.frame
+for wide in [CGSize(width: 1160, height: 860), CGSize(width: 720, height: 452)] {
+    app.window.setContentSize(wide)
+    for open in [false, true] {
+        app.chat.open = open; wait(0.1)
+        let at = app.chat.box.convert(app.chat.box.bounds, to: nil), roll = inside(app.chat).compactMap { $0 as? NSScrollView }.first!
+        check(abs(at.minY - 10) < 0.6 && at.height == 32, "the ask box stays at the foot of the window", (wide, open, at))
+        check(roll.isHidden != open && (!open || roll.convert(roll.bounds, to: nil).minY >= at.maxY), "the answers open over the ask box", (wide, open))
+    }
+}
+app.window.setFrame(framed, display: true); wait(0.1)
 let only: Set<String> = [ways[0].words, last]
 _ = inside(app.chat).compactMap { $0 as? Press }.first { $0.words == "send 2 notes, this once" }?.accessibilityPerformPress()
 until(20) { !app.running.isEmpty }

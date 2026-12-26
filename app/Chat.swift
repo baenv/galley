@@ -54,7 +54,7 @@ final class Talk {
     init(_ words: String) { self.words = words }
 }
 
-/// The box to ask in, and under it what was asked, newest first.
+/// The box to ask in, always at the foot of the window, and over it what was asked, newest first.
 final class Chat: Pane {
     var onAsk: ((String) -> Void)?, onOpen: ((UInt32) -> Void)?
     var onSize: (() -> Void)?, onLeave: (() -> Void)?
@@ -67,7 +67,8 @@ final class Chat: Pane {
     private lazy var fold = Press("show answers", nil, .boxed, tip: "Hide or show the answers") { [weak self] in self?.open.toggle() }
     private let scroll = NSScrollView(), list = Rolls(), edge = Fade()
     private var views: [TalkView] = []
-    private static let head: CGFloat = 52
+    /// What the box takes at the foot, and the air over the first answer.
+    private static let foot: CGFloat = 52, air: CGFloat = 10
 
     init() {
         super.init(frame: .zero)
@@ -94,7 +95,7 @@ final class Chat: Pane {
     required init?(coder: NSCoder) { fatalError() }
 
     /// The room it takes at the foot of a pane this high.
-    func wanted(_ high: CGFloat) -> CGFloat { !open || talks.isEmpty ? Chat.head : Chat.head + min(list.frame.height + 8, max(150, asking ? min(560, high * 0.64) : min(360, high * 0.42))) }
+    func wanted(_ high: CGFloat) -> CGFloat { !open || talks.isEmpty ? Chat.foot : Chat.foot + min(list.frame.height + 8, max(150, asking ? min(560, high * 0.64) : min(360, high * 0.42))) }
 
     /// Whether the newest request waits for ticks: then its button is in sight with them.
     private var asking: Bool { talks.last.map { t in t.stage == .done && t.choices.contains { $0.many && !$0.sent } } ?? false }
@@ -104,17 +105,18 @@ final class Chat: Pane {
         let f = fold.isHidden ? 0 : fold.intrinsicContentSize.width
         // The button stands beside the column when there is room, and takes some of it when there is none.
         let beside = column.x + column.width + 14 + f <= s.width - 16
-        box.frame = CGRect(x: column.x, y: 10, width: max(80, column.width - (beside || f == 0 ? 0 : f + 14)), height: 32)
-        fold.frame = CGRect(x: box.frame.maxX + 14, y: 12, width: f, height: 28)
+        let top = s.height - Chat.foot
+        box.frame = CGRect(x: column.x, y: top + 10, width: max(80, column.width - (beside || f == 0 ? 0 : f + 14)), height: 32)
+        fold.frame = CGRect(x: box.frame.maxX + 14, y: top + 12, width: f, height: 28)
         scroll.isHidden = !open || talks.isEmpty
-        scroll.frame = CGRect(x: 0, y: Chat.head, width: s.width, height: max(0, s.height - Chat.head))
+        scroll.frame = CGRect(x: 0, y: 1, width: s.width, height: max(0, top - 1))
         pile()
     }
 
     private func pile() {
         let w = scroll.frame.width
         guard w > 0 else { return }
-        var y: CGFloat = 6
+        var y = Chat.air
         for v in views.reversed() { let h = v.fit(column.width); v.frame = CGRect(x: column.x, y: y, width: column.width, height: h); y += h + (v.folded ? 6 : 16) }
         list.setFrameSize(CGSize(width: w, height: y))
         edge.frame = CGRect(x: 0, y: scroll.frame.maxY - 20, width: w - 14, height: 20)
