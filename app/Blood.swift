@@ -57,65 +57,24 @@ enum Drop {
     }
 }
 
-/// The logo, which the wordmark face has as its full stop, and the name, torn as deep as marrow's own.
+/// The logo, which the wordmark face has as its full stop, and the name, in the same letters as on the web page.
 enum Wordmark {
     /// Where the name bleeds: the foot of a letter, in ems from the left, and how many frames after the others.
-    static let wounds: [(x: CGFloat, late: Int)] = [(0.284, 0), (0.9, 150), (1.49, 60), (1.85, 210), (2.63, 105), (3.05, 255)]
+    static let wounds: [(x: CGFloat, late: Int)] = [(0.284, 0), (0.9, 150), (1.45, 60), (1.80, 210), (2.55, 105), (3.09, 255)]
 
     /// The outline at one point high, feet at 0 and heads above it.
     static let path = outline(".GALLEY")
     private static func outline(_ words: String) -> CGPath {
         let out = CGMutablePath(), letters = CTFontCreateWithName("MarrowTorn-Regular" as CFString, 1, nil), mark = CTFontCreateWithName("MarrowWordmark-Regular" as CFString, 1, nil)
         var x: CGFloat = 0
-        for (i, u) in words.utf16.enumerated() {
-            let drop = u == 46, f = drop ? mark : letters
+        for u in words.utf16 {
+            let f = u == 46 ? mark : letters
             var ch = u, g = CGGlyph(0), wide = CGSize.zero
             guard CTFontGetGlyphsForCharacters(f, &ch, &g, 1), let p = CTFontCreatePathForGlyph(f, g, nil) else { continue }
             CTFontGetAdvancesForGlyphs(f, .horizontal, &g, &wide, 1)
-            out.addPath(drop ? p : torn(p, i), transform: CGAffineTransform(translationX: x, y: 0))
-            x += wide.width + (drop ? 0 : 0.03)
+            out.addPath(p, transform: CGAffineTransform(translationX: x, y: 0))
+            x += wide.width
         }
-        return out
-    }
-
-    /// Tears the edge of a letter: every place on it moves in or out by a noise that closes on itself.
-    private static func torn(_ p: CGPath, _ seed: Int) -> CGPath {
-        let out = CGMutablePath()
-        var ring: [CGPoint] = []
-        func close() {
-            defer { ring = [] }
-            guard ring.count > 2 else { return }
-            var far: [CGFloat] = [0]
-            for i in 0..<ring.count { let a = ring[i], b = ring[(i + 1) % ring.count]; far.append(far[i] + hypot(b.x - a.x, b.y - a.y)) }
-            let all = far[ring.count], n = max(8, Int(all / 0.012))
-            var even: [CGPoint] = [], k = 0
-            for i in 0..<n {
-                let at = all * CGFloat(i) / CGFloat(n)
-                while k + 1 < ring.count, far[k + 1] <= at { k += 1 }
-                let a = ring[k], b = ring[(k + 1) % ring.count], t = (at - far[k]) / max(far[k + 1] - far[k], 1e-6)
-                even.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
-            }
-            func noise(_ i: Int, _ wave: CGFloat, _ salt: Int) -> CGFloat {
-                let cells = max(4, Int(all / wave)), at = CGFloat(i) / CGFloat(n) * CGFloat(cells), c = Int(at), u = ease(at - CGFloat(c))
-                return (Stroke.speck(c % cells, seed * 31 + salt) * (1 - u) + Stroke.speck((c + 1) % cells, seed * 31 + salt) * u) * 2 - 1
-            }
-            for i in 0..<n {
-                let a = even[(i + n - 2) % n], b = even[(i + 2) % n], h = max(hypot(b.x - a.x, b.y - a.y), 1e-6)
-                let by = 0.020 * noise(i, 0.085, 3) + 0.011 * noise(i, 0.034, 11)
-                let q = CGPoint(x: even[i].x + (b.y - a.y) / h * by, y: even[i].y - (b.x - a.x) / h * by)
-                i == 0 ? out.move(to: q) : out.addLine(to: q)
-            }
-            out.closeSubpath()
-        }
-        p.applyWithBlock { e in
-            switch e.pointee.type {
-            case .moveToPoint: close(); ring = [e.pointee.points[0]]
-            case .addLineToPoint: ring.append(e.pointee.points[0])
-            case .closeSubpath: close()
-            default: break
-            }
-        }
-        close()
         return out
     }
 
