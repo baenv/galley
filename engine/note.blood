@@ -30,7 +30,10 @@ pub enum Op {
 }
 
 @derive(Copy)
-pub struct Piece { op: Op, style: u8 = 0, link: u32 = 0, from: u64 = 0, to: u64 = 0, src: u32 = 0, end: u32 = 0 }
+pub struct Piece { op: Op, style: u8 = 0, link: u32 = 0, from: u64 = 0, to: u64 = 0, src: u32 = 0, end: u32 = 0
+    /// One more than the place of the formula's numbers and references in `said`, or 0.
+    said: u32 = 0
+}
 
 /// From byte `text` of the note's text on, the letters are those of the source from `src` on.
 @derive(Copy)
@@ -93,6 +96,7 @@ pub struct Note {
     blocks: Vec<Block>
     pieces: Vec<Piece>
     links: Vec<Link>
+    said: Vec<Said>
     aligns: Vec<md.Align>
     title: str, author: str, date: str
     /// Whether headings carry numbers. A note that numbers its own headings keeps its own.
@@ -510,7 +514,7 @@ pub fn Note.read(s: [u8], names: Names, me: u32) -> Note { Note.read_at(s, names
 /// Reads a note with a caret in it. What the caret is in or by is shown as source, so that it can be changed.
 pub fn Note.read_at(s: [u8], names: Names, me: u32, caret: u64) -> Note {
     let m = mask(s)
-    let n = Note { text: std.bytes.Bytes.with_capacity(s.len() + 64), blocks: [], pieces: [], links: [], aligns: [], title: slice_str(s, m.title), author: slice_str(s, m.author), date: slice_str(s, m.date), numbered: true, runs: [] }
+    let n = Note { text: std.bytes.Bytes.with_capacity(s.len() + 64), blocks: [], pieces: [], links: [], said: [], aligns: [], title: slice_str(s, m.title), author: slice_str(s, m.author), date: slice_str(s, m.date), numbered: true, runs: [] }
     let r = Reading { feet: [], groups: [], open: [], caret }
     n.blocks_of(m.text.view_of(), 0, mut r, s, m, names)
     let done: u64 = 0
@@ -536,6 +540,7 @@ pub fn Note.read_at(s: [u8], names: Names, me: u32, caret: u64) -> Note {
     }
     n.head()
     n.point(names, me)
+    n.number()
     n.gaps(s, m, caret)
     if caret != NONE { n.hold(s, m, std.num.min(caret, s.len())) }
     n

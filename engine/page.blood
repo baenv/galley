@@ -175,7 +175,7 @@ priv fn key_of(n: Note, first: u64, to: u64, base: u32) -> u64 {
         let p = n.pieces[i]
         let op: u64 = match p.op { .Text => 1, .Math => 2, .Display => 3, .Break => 4, .Foot => 5, .Image => 6, .Mark => 7 }
         h = mixed(h, op | (p.style.to_u64() << 8) | (link_tone(n, p.link).to_u64() << 16) | ((if p.link > 0 { p.link - base } else { 0 }).to_u64() << 24))
-        if p.op is .Foot { h = mixed(h, p.from) } else { h = mixed_bytes(h, n.text.view_of()[p.from..p.to]) }
+        if p.op is .Foot { h = mixed(h, p.from) } else { h = mixed_bytes(h, n.text.view_of()[p.from..p.to]); if p.said > 0 { h = mixed_bytes(h, n.said[(p.said - 1).to_u64()].text.view_of()) } }
     }
     h
 }
@@ -197,7 +197,7 @@ priv fn Row.pieces(mut r: Row, f: Fonts, t: Type, n: Note, root: u64, first: u64
                 }
             }
             .Math => {
-                let made: Option<Formula> = try { Option.Some(f.math.set(s, t.math, false)?) } catch { BadMath { why } => { problems.push(Problem { from: p.src.to_u64(), to: p.src.to_u64() + s.len() + 2, text: why }); Option<Formula>.None } }
+                let made: Option<Formula> = try { Option.Some(if p.said > 0 { f.math.set(n.said[(p.said - 1).to_u64()].text.view_of(), t.math, false)? } else { f.math.set(s, t.math, false)? }) } catch { BadMath { why } => { problems.push(Problem { from: p.src.to_u64(), to: p.src.to_u64() + s.len() + 2, text: why }); Option<Formula>.None } }
                 if made is .Some(m) { r.formula(f, m, t.math, tone, p.style, link) } else { r.text(f, t, s, p.style | CODED, 0, WRONG) }
             }
             .Break => {
@@ -318,15 +318,30 @@ priv fn Book.display(mut b: Book, f: Fonts, n: Note, mut p: Place, at: u64, star
     let piece = n.pieces[at]
     let s = n.text.view_of()[piece.from..piece.to]
     let key = mixed(mixed_bytes(0x9E37_79B9_7F4A_7C15, s), sp(p.width).to_u64())
+    if piece.said > 0 { let w = n.said[(piece.said - 1).to_u64()]; key = mixed_bytes(mixed_bytes(key, w.text.view_of()), w.marked.view_of()) }
     let (id, fresh) = b.slab(key)
     if fresh {
-        let made: Option<Formula> = try { Option.Some(f.math.set(s, EM, true)?) } catch { BadMath { why } => { b.problems.push(Problem { from: piece.src.to_u64(), to: piece.src.to_u64() + s.len() + 4, text: why }); Option<Formula>.None } }
+        let made: Option<Formula> = try { Option.Some(if piece.said > 0 { f.math.set(n.said[(piece.said - 1).to_u64()].text.view_of(), EM, true)? } else { f.math.set(s, EM, true)? }) } catch { BadMath { why } => { b.problems.push(Problem { from: piece.src.to_u64(), to: piece.src.to_u64() + s.len() + 4, text: why }); Option<Formula>.None } }
         let slab = Slab.new()
         if made is .Some(m) {
+            let tags = if piece.said > 0 { f.math.numbers(n.said[(piece.said - 1).to_u64()].marked.view_of(), EM) } else { [] }
+            let wide: f32 = 0.0
+            for t in tags { wide = std.num.max(wide, t.width) }
+            // TeX moves a formula aside for its number when they come close, and puts the number below when both have no room.
+            let below = tags.len() == 1 && m.width + wide + EM > p.width
             let x = (p.width - m.width) / 2.0
+            if wide > 0.0 && !below && x < 2.0 * wide { x = std.num.max((p.width - m.width - wide) / 2.0, 0.0) }
             for i in m.inks { slab.inks.push(Ink { x: i.x + x, piece: 1, ..i }) }
             for i in m.bars { slab.bars.push(Bar { x: i.x + x, ..i }) }
-            slab.lines.push(Line { height: m.height, depth: m.depth, ink_count: slab.inks.len().to_u32(), bar_count: slab.bars.len().to_u32() })
+            let (height, depth) = (m.height, m.depth)
+            for t in tags {
+                let y = if below { 0.0 - m.depth - LEADING } else { t.y }
+                let _ = f.faces[ROMAN.to_u64()].run(t.text, ROMAN, EM, p.width - t.width, y, mut slab.inks)
+                // A bracket reaches three quarters of an em up and a quarter down.
+                height = std.num.max(height, y + 0.75 * EM)
+                depth = std.num.max(depth, 0.25 * EM - y)
+            }
+            slab.lines.push(Line { height, depth, ink_count: slab.inks.len().to_u32(), bar_count: slab.bars.len().to_u32() })
             slab.last = x
         }
         else {

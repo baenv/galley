@@ -1,0 +1,147 @@
+/// The numbers of equations, as LaTeX gives them, and the references to them.
+namespace galley
+
+/// A formula with its numbers. `marked` holds a mark with the number at the end of each row that has one.
+pub struct Said { text: std.bytes.Bytes, marked: std.bytes.Bytes }
+
+/// The sign that starts a number's mark in a formula.
+const NUMBER: u32 = 0xE001
+
+/// What a row of an equation says of its own number.
+priv struct Numbering { count: u64, labels: Map<str, str>, tag: Option<str> = .None, bare: bool = false, silent: bool = false, names: Vec<str> }
+
+priv fn told(s: [u8]) -> str { std.text.from_utf8_slice(s) ?? "" }
+
+/// Ends a row: writes the mark of its number, if it has one, and remembers its labels.
+priv fn Numbering.close(mut e: Numbering, mut out: std.bytes.Bytes, own: bool) -> bool {
+    let shown = std.mem.replace(mut e.tag, Option<str>.None)
+    if shown is .None && own && !e.silent { e.count += 1; shown = .Some("${e.count}") }
+    let some = false
+    if shown is .Some(t) {
+        for k in e.names { e.labels.insert(k.clone(), t.clone()) }
+        out.push_str("\\text{")
+        push_char(mut out, NUMBER)
+        out.push_str(if e.bare { t.clone() } else { "($t)" })
+        out.push_byte('}')
+        some = true
+    }
+    e.names.clear()
+    e.bare = false
+    e.silent = false
+    some
+}
+
+/// The formula with a mark at the end of each row that carries a number; nothing when none does.
+priv fn Numbering.read(mut e: Numbering, s: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let t = trim(s, 0, s.len())
+    let i = t.from
+    let (own, many, inside, some) = (false, false, false, false)
+    if starts(s, i, b"\\begin{") {
+        let end = group_end(s, i + 6)
+        if end > i + 6 {
+            let env = s[i + 7..end - 1]
+            own = is_one(env, "equation align gather alignat flalign eqnarray multline")
+            many = is_one(env, "align align* gather gather* alignat alignat* flalign flalign* eqnarray eqnarray*")
+            inside = own || many || is_one(env, "equation* multline*")
+            if inside { out.push_bytes(s[i..end]); i = end }
+        }
+    }
+    let deep: u64 = 0
+    let braces: u64 = 0
+    while i < t.to {
+        if s[i] == '{' { braces += 1 }
+        if s[i] == '}' && braces > 0 { braces -= 1 }
+        if s[i] != '\\' || i + 1 >= t.to { out.push_byte(s[i]); i += 1; continue }
+        let end = word_at(s, i + 1)
+        if end == i + 1 {
+            if s[end] == '\\' && many && deep == 0 && braces == 0 { if e.close(mut out, own) { some = true } }
+            out.push_bytes(s[i..i + 2])
+            i += 2
+            continue
+        }
+        let name = s[i + 1..end]
+        if is_one(name, "nonumber notag") { e.silent = true; i = end; continue }
+        if is_one(name, "label tag") {
+            let star = end < t.to && s[end] == '*'
+            let from = if star { end + 1 } else { end }
+            while from < t.to && s[from] == ' ' { from += 1 }
+            let to = group_end(s, from)
+            if to > from {
+                if name[0] == 'l' { e.names.push(told(s[from + 1..to - 1])) } else { e.tag = .Some(told(s[from + 1..to - 1])); e.bare = star }
+                i = to
+                continue
+            }
+        }
+        if is_one(name, "begin") { deep += 1 }
+        if is_one(name, "end") {
+            if deep == 0 && inside { if e.close(mut out, own) { some = true }; inside = false }
+            if deep > 0 { deep -= 1 }
+        }
+        out.push_bytes(s[i..end])
+        i = end
+    }
+    // A display without an environment has a number only when it is given one.
+    if e.tag.is_some() { if e.close(mut out, false) { some = true } }
+    e.names.clear()
+    e.silent = false
+    if !some { out.clear() }
+    out
+}
+
+/// The formula with the numbers its references stand for; nothing when it has none. One that leads nowhere stays.
+priv fn referred(s: [u8], labels: Map<str, str>) -> Option<std.bytes.Bytes> {
+    let out = std.bytes.Bytes.new()
+    let some = false
+    let i: u64 = 0
+    while i < s.len() {
+        if s[i] == '\\' {
+            let end = word_at(s, i + 1)
+            let to = group_end(s, end)
+            if to > end && is_one(s[i + 1..end], "ref eqref") {
+                if labels.get_cloned(told(s[end + 1..to - 1])) is .Some(t) {
+                    out.push_str(if s[i + 1] == 'e' { "\\text{($t)}" } else { "\\text{$t}" })
+                    some = true
+                    i = to
+                    continue
+                }
+            }
+            // "\\\\" is one sign, and what follows it starts afresh.
+            if end == i + 1 && end < s.len() { out.push_bytes(s[i..end + 1]); i = end + 1; continue }
+        }
+        out.push_byte(s[i])
+        i += 1
+    }
+    if some { .Some(out) } else { .None }
+}
+
+/// Numbers the equations in the order they stand in, then fills in the references, which may come first.
+pub fn Note.number(mut n: Note) {
+    let e = Numbering { count: 0, labels: Map.new(), names: [] }
+    let any = false
+    for k in 0..n.pieces.len() {
+        let p = n.pieces[k]
+        if p.op is .Math { any = true }
+        if !(p.op is .Display) { continue }
+        any = true
+        let marked = e.read(n.text.view_of()[p.from..p.to])
+        if marked.len() == 0 { continue }
+        let text = std.bytes.Bytes.new()
+        text.push_bytes(n.text.view_of()[p.from..p.to])
+        n.said.push(Said { text, marked })
+        n.pieces[k].said = n.said.len().to_u32()
+    }
+    if !any || e.labels.len() == 0 { return }
+    for k in 0..n.pieces.len() {
+        let p = n.pieces[k]
+        if !(p.op is .Math | .Display) { continue }
+        if referred(n.text.view_of()[p.from..p.to], e.labels) is .Some(t) {
+            if p.said > 0 {
+                let i = (p.said - 1).to_u64()
+                if referred(n.said[i].marked.view_of(), e.labels) is .Some(v) { n.said[i].marked = v }
+                n.said[i].text = t
+            }
+            else { n.said.push(Said { text: t, marked: std.bytes.Bytes.new() }); n.pieces[k].said = n.said.len().to_u32() }
+        }
+    }
+}
